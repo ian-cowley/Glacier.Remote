@@ -70,3 +70,15 @@ public interface IVideoDecoder : IDisposable
     VideoCodecId CodecId { get; }
     bool Decode(ReadOnlySpan<byte> encodedData, VideoFrameFlags flags, int width, int height, Span<byte> bgraFrameBuffer);
 }
+
+/// <summary>
+/// Platform-agnostic clipboard text provider (Win32 CF_UNICODETEXT on Windows, wl-copy/wl-paste or xclip on Linux).
+/// </summary>
+public interface IClipboardProvider
+{
+    /// <summary>Returns current clipboard UTF-16 text if changed (or null if unchanged/non-text).</summary>
+    string? TryReadTextIfChanged();
+
+    /// <summary>Writes UTF-16 text to the local OS clipboard.</summary>
+    void WriteText(string text);
+}

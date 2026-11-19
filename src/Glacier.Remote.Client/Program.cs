@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
+using Glacier.Remote.Capture.Windows;
 using Glacier.Remote.Protocol.Codecs;
 using Glacier.Remote.Protocol.Discovery;
 using Glacier.Remote.Protocol.Transport;
@@ -107,6 +108,8 @@ internal static class Program
             $"[Client] Connected! Stream: {handshake.Width}x{handshake.Height} @ {handshake.RefreshRateHz}Hz | Codec: {handshake.Codec} | Mode: {(viewOnly ? "VIEW-ONLY" : "INTERACTIVE")}");
 
         double latestRttMs = 0;
+        var clipboardSync = new ClipboardSyncAgent(new Win32Clipboard());
+        var clipboardWatchTask = viewOnly ? Task.CompletedTask : clipboardSync.RunWatchLoopAsync(control, cts.Token);
 
         using var window = new Win32ViewerWindow(
             handshake.Width,
@@ -148,6 +151,10 @@ internal static class Program
                     else if (header.Type == PacketType.MonitorSwitched && PacketCodec.TryReadPayload<MonitorSwitchedPayload>(payload, out var sw))
                     {
                         window.NotifyMonitorSwitched(sw.ActiveMonitorIndex, sw.MonitorCount, sw.Width, sw.Height);
+                    }
+                    else if (header.Type == PacketType.ClipboardText)
+                    {
+                        clipboardSync.ApplyRemoteUtf8(payload);
                     }
                 }, cts.Token).ConfigureAwait(false);
             }
@@ -320,7 +327,7 @@ internal static class Program
 
         cts.Cancel();
         try { udpSocket.Close(); } catch { }
-        try { await Task.WhenAll(controlReadTask, pingTask, videoRecvTask).ConfigureAwait(false); } catch { }
+        try { await Task.WhenAll(controlReadTask, pingTask, videoRecvTask, clipboardWatchTask).ConfigureAwait(false); } catch { }
         return 0;
     }
 

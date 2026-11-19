@@ -386,6 +386,12 @@ internal static class Program
         long idrRequests = 0;
         int pendingWinMonitorSwitch = -1;
 
+        IClipboardProvider? clipboardProvider = OperatingSystem.IsWindowsVersionAtLeast(6, 1)
+            ? new Win32Clipboard()
+            : OperatingSystem.IsLinux() ? new LinuxClipboard() : null;
+        var clipboardSync = clipboardProvider is not null ? new ClipboardSyncAgent(clipboardProvider) : null;
+        Task? clipboardTask = clipboardSync?.RunWatchLoopAsync(control, sessionCts.Token);
+
         Action<byte[]>? onCursorShape = null;
         if (OperatingSystem.IsWindowsVersionAtLeast(6, 2) && capture is DxgiDesktopDuplicator dxgiForCursor)
         {
@@ -512,6 +518,10 @@ internal static class Program
                         }
                         break;
 
+                    case PacketType.ClipboardText:
+                        clipboardSync?.ApplyRemoteUtf8(payload);
+                        break;
+
                     case PacketType.Ping when PacketCodec.TryReadPayload<PingPayload>(payload, out var ping):
                         _ = control.SendAsync(PacketType.Pong, ping, header.TimestampTicks, sessionCts.Token);
                         break;
@@ -533,6 +543,7 @@ internal static class Program
             }
             sessionCts.Cancel();
             try { await videoTask.ConfigureAwait(false); } catch { }
+            if (clipboardTask is not null) { try { await clipboardTask.ConfigureAwait(false); } catch { } }
             (h264EncoderObj as IDisposable)?.Dispose();
         }
     }

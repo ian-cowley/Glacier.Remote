@@ -38,6 +38,7 @@ public enum PacketType : byte
     CursorPosition = 13,
     SwitchMonitor = 14,
     MonitorSwitched = 15,
+    ClipboardText = 16,
 
     MouseMove = 20,
     MouseButton = 21,
