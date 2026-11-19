@@ -1,0 +1,109 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using System.Text.Json.Serialization;
+using Glacier.Remote.Protocol.Wire;
+
+namespace Glacier.Remote.App.Models;
+
+public sealed class MachineEntry : INotifyPropertyChanged
+{
+    private string _name = "New Machine";
+    private string _host = "192.168.1.100";
+    private int _port = ProtocolConstants.DefaultControlPort;
+    private string _platform = "Linux";
+    private bool _viewOnly;
+    private string _notes = "";
+    private bool _isOnline;
+    private string _resolution = "";
+    private DateTimeOffset? _lastSeen;
+
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+
+    public string Name
+    {
+        get => _name;
+        set { if (_name != value) { _name = value; OnPropertyChanged(); } }
+    }
+
+    public string Host
+    {
+        get => _host;
+        set { if (_host != value) { _host = value; OnPropertyChanged(); OnPropertyChanged(nameof(EndpointText)); } }
+    }
+
+    public int Port
+    {
+        get => _port;
+        set { if (_port != value) { _port = value; OnPropertyChanged(); OnPropertyChanged(nameof(EndpointText)); } }
+    }
+
+    public string Platform
+    {
+        get => _platform;
+        set { if (_platform != value) { _platform = value; OnPropertyChanged(); } }
+    }
+
+    public bool ViewOnly
+    {
+        get => _viewOnly;
+        set { if (_viewOnly != value) { _viewOnly = value; OnPropertyChanged(); OnPropertyChanged(nameof(ModeBadge)); } }
+    }
+
+    public string Notes
+    {
+        get => _notes;
+        set { if (_notes != value) { _notes = value; OnPropertyChanged(); } }
+    }
+
+    [JsonIgnore]
+    public bool IsOnline
+    {
+        get => _isOnline;
+        set
+        {
+            if (_isOnline != value)
+            {
+                _isOnline = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(StatusText));
+                OnPropertyChanged(nameof(StatusColor));
+            }
+        }
+    }
+
+    [JsonIgnore]
+    public string Resolution
+    {
+        get => _resolution;
+        set { if (_resolution != value) { _resolution = value; OnPropertyChanged(); OnPropertyChanged(nameof(SubtitleText)); } }
+    }
+
+    [JsonIgnore]
+    public DateTimeOffset? LastSeen
+    {
+        get => _lastSeen;
+        set { _lastSeen = value; OnPropertyChanged(); }
+    }
+
+    [JsonIgnore]
+    public string EndpointText => $"{Host}:{Port}";
+
+    [JsonIgnore]
+    public string ModeBadge => ViewOnly ? "View-Only" : "Interactive";
+
+    [JsonIgnore]
+    public string StatusText => IsOnline ? "Online" : "Offline";
+
+    [JsonIgnore]
+    public string StatusColor => IsOnline ? "#22C55E" : "#64748B";
+
+    [JsonIgnore]
+    public string SubtitleText => string.IsNullOrWhiteSpace(Resolution)
+        ? $"{EndpointText}  •  {Platform}  •  {ModeBadge}"
+        : $"{EndpointText}  •  {Platform}  •  {Resolution}  •  {ModeBadge}";
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private void OnPropertyChanged([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}

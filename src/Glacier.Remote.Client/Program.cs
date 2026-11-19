@@ -1,0 +1,355 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.Versioning;
+using Glacier.Remote.Protocol.Codecs;
+using Glacier.Remote.Protocol.Discovery;
+using Glacier.Remote.Protocol.Transport;
+using Glacier.Remote.Protocol.Wire;
+
+namespace Glacier.Remote.Client;
+
+[SupportedOSPlatform("windows6.2")]
+internal static class Program
+{
+    public static async Task<int> Main(string[] args)
+    {
+        string? hostArg = null;
+        int controlPort = ProtocolConstants.DefaultControlPort;
+        bool viewOnly = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--host" when i + 1 < args.Length:
+                    hostArg = args[++i];
+                    break;
+                case "--port" when i + 1 < args.Length:
+                    controlPort = int.Parse(args[++i]);
+                    break;
+                case "--view-only":
+                    viewOnly = true;
+                    break;
+                case "-h" or "--help":
+                    PrintUsage();
+                    return 0;
+            }
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            Console.Error.WriteLine("[Glacier.Remote.Client] Milestone 1 Win32 viewer runs on Windows.");
+            return 1;
+        }
+
+        IPAddress targetIp;
+        if (string.IsNullOrWhiteSpace(hostArg))
+        {
+            Console.WriteLine($"[Client] Listening for LAN hosts on UDP :{ProtocolConstants.DefaultDiscoveryPort} (5s timeout)...");
+            using var listener = new LanDiscoveryListener();
+            var discovered = await listener.DiscoverFirstAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            if (discovered is null)
+            {
+                Console.Error.WriteLine("[Client] No Glacier.Remote host discovered on LAN. Pass --host <ip> (e.g. --host 127.0.0.1).");
+                return 1;
+            }
+
+            targetIp = discovered.Value.Address;
+            controlPort = discovered.Value.ControlPort;
+            Console.WriteLine($"[Client] Discovered host '{discovered.Value.HostName}' at {targetIp}:{controlPort} ({discovered.Value.Width}x{discovered.Value.Height})");
+        }
+        else
+        {
+            if (!IPAddress.TryParse(hostArg, out targetIp!))
+            {
+                var addrs = await Dns.GetHostAddressesAsync(hostArg).ConfigureAwait(false);
+                targetIp = addrs.First(a => a.AddressFamily == AddressFamily.InterNetwork);
+            }
+        }
+
+        using var cts = new CancellationTokenSource();
+
+        // Bind local ephemeral UDP port for receiving video slices
+        using var udpSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        udpSocket.ReceiveBufferSize = 8 * 1024 * 1024;
+        udpSocket.Bind(new IPEndPoint(IPAddress.Any, 0));
+        ushort localUdpPort = (ushort)((IPEndPoint)udpSocket.LocalEndPoint!).Port;
+
+        Console.WriteLine($"[Client] Connecting TCP control to {targetIp}:{controlPort} (local UDP :{localUdpPort})...");
+        var tcpSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await tcpSocket.ConnectAsync(new IPEndPoint(targetIp, controlPort), cts.Token).ConfigureAwait(false);
+
+        await using var control = new TcpControlChannel(tcpSocket);
+
+        // Send handshake (prefer zero-copy GPU H.264; host falls back cleanly to SIMD XOR+LZ4 if unavailable)
+        await control.SendAsync(PacketType.HandshakeRequest, new HandshakeRequestPayload
+        {
+            Version = ProtocolConstants.Version,
+            ClientUdpPort = localUdpPort,
+            PreferredCodec = VideoCodecId.H264,
+            Flags = 0,
+            MaxDatagramBytes = ProtocolConstants.MaxUdpDatagramBytes
+        }, cancellationToken: cts.Token).ConfigureAwait(false);
+
+        var (_, handshake) = await control.ReceiveExactAsync<HandshakeResponsePayload>(
+            PacketType.HandshakeResponse,
+            cts.Token).ConfigureAwait(false);
+
+        // Send a tiny outbound UDP punch packet to the host's UDP video port so Windows Firewall's
+        // stateful UDP conntrack automatically allows inbound video slices from the LAN host.
+        var hostUdpEndPoint = new IPEndPoint(targetIp, handshake.HostUdpPort);
+        byte[] punchPacket = new byte[ProtocolConstants.PacketHeaderSize];
+        PacketCodec.WriteRawPacket(punchPacket, PacketType.Ping, 0, Stopwatch.GetTimestamp(), ReadOnlySpan<byte>.Empty);
+        udpSocket.SendTo(punchPacket, SocketFlags.None, hostUdpEndPoint);
+
+        Console.WriteLine(
+            $"[Client] Connected! Stream: {handshake.Width}x{handshake.Height} @ {handshake.RefreshRateHz}Hz | Codec: {handshake.Codec} | Mode: {(viewOnly ? "VIEW-ONLY" : "INTERACTIVE")}");
+
+        double latestRttMs = 0;
+
+        using var window = new Win32ViewerWindow(
+            handshake.Width,
+            handshake.Height,
+            viewOnly,
+            $"Glacier.Remote — {targetIp} ({handshake.Width}x{handshake.Height})",
+            monitorCount: Math.Max(1, (int)handshake.MonitorCount),
+            activeMonitorIndex: handshake.ActiveMonitorIndex);
+
+        window.OnMouseMove += mm => _ = control.SendAsync(PacketType.MouseMove, mm, cancellationToken: cts.Token);
+        window.OnMouseButton += mb => _ = control.SendAsync(PacketType.MouseButton, mb, cancellationToken: cts.Token);
+        window.OnMouseWheel += mw => _ = control.SendAsync(PacketType.MouseWheel, mw, cancellationToken: cts.Token);
+        window.OnKeyEvent += ke => _ = control.SendAsync(PacketType.KeyEvent, ke, cancellationToken: cts.Token);
+        window.OnSwitchMonitor += idx => _ = control.SendAsync(PacketType.SwitchMonitor, new SwitchMonitorPayload { MonitorIndex = idx }, cancellationToken: cts.Token);
+        window.OnRequestIdr += () => _ = control.SendAsync(PacketType.RequestIdr, new RequestIdrPayload(), cancellationToken: cts.Token);
+        window.OnClosed += () => cts.Cancel();
+
+        // Control receive task (handles Pong for RTT telemetry)
+        var controlReadTask = Task.Run(async () =>
+        {
+            try
+            {
+                await control.ReadLoopAsync((header, payload) =>
+                {
+                    if (header.Type == PacketType.Pong && PacketCodec.TryReadPayload<PingPayload>(payload, out var pong))
+                    {
+                        long elapsed = Stopwatch.GetTimestamp() - pong.ClientTimestampTicks;
+                        double rttMs = elapsed * 1000.0 / Stopwatch.Frequency;
+                        Volatile.Write(ref latestRttMs, rttMs);
+                    }
+                    else if (header.Type == PacketType.CursorShape)
+                    {
+                        window.UpdateRemoteCursor(payload);
+                    }
+                    else if (header.Type == PacketType.CursorPosition && PacketCodec.TryReadPayload<CursorPositionPayload>(payload, out var pos))
+                    {
+                        window.UpdateRemoteCursorPosition(in pos);
+                    }
+                    else if (header.Type == PacketType.MonitorSwitched && PacketCodec.TryReadPayload<MonitorSwitchedPayload>(payload, out var sw))
+                    {
+                        window.NotifyMonitorSwitched(sw.ActiveMonitorIndex, sw.MonitorCount, sw.Width, sw.Height);
+                    }
+                }, cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Client] Control channel closed: {ex.Message}");
+            }
+            finally
+            {
+                cts.Cancel();
+                window.RequestClose();
+            }
+        });
+
+        // Periodic Ping task (1 Hz)
+        var pingTask = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                try
+                {
+                    await control.SendAsync(
+                        PacketType.Ping,
+                        new PingPayload { ClientTimestampTicks = Stopwatch.GetTimestamp() },
+                        cancellationToken: cts.Token).ConfigureAwait(false);
+                    await Task.Delay(1000, cts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    break;
+                }
+            }
+        });
+
+        // Dedicated UDP receive + reassemble + GPU H.264 (D3D11VA) or SIMD XOR/LZ4 decode thread
+        var videoRecvTask = Task.Factory.StartNew(() =>
+        {
+            Thread.CurrentThread.Priority = ThreadPriority.AboveNormal;
+            using var reassembler = new UdpFrameReassembler(slotCount: 4);
+            using var lz4Decoder = new SimdXorLz4Decoder();
+
+            D3D11SwapChainRenderer? gpuRenderer = null;
+            MfH264HardwareDecoder? h264Decoder = null;
+            string codecLabel = handshake.Codec == VideoCodecId.H264 ? "H.264" : "LZ4+XOR";
+
+            if (handshake.Codec == VideoCodecId.H264)
+            {
+                gpuRenderer = window.WaitForRenderer(cts.Token);
+                if (gpuRenderer is not null)
+                {
+                    unsafe
+                    {
+                        h264Decoder = new MfH264HardwareDecoder(
+                            gpuRenderer.Device,
+                            handshake.Width,
+                            handshake.Height,
+                            handshake.RefreshRateHz);
+                    }
+                    codecLabel = h264Decoder.IsHardwareAccelerated ? "H.264 D3D11VA" : "H.264 MFT";
+                    Console.WriteLine($"[Client] Decoder : {codecLabel}");
+                }
+            }
+
+            byte[] datagramBuf = new byte[2048];
+            byte[]? cpuFrameBuffer = handshake.Codec == VideoCodecId.SimdXorLz4
+                ? new byte[handshake.Width * handshake.Height * 4]
+                : null;
+            EndPoint remoteEp = new IPEndPoint(IPAddress.Any, 0);
+
+            long statsStart = Stopwatch.GetTimestamp();
+            long framesInWindow = 0;
+            long bytesInWindow = 0;
+            long lastIdrSentTicks = 0;
+            uint lastCompleteFrameId = 0;
+
+            udpSocket.ReceiveTimeout = 500;
+
+            try
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    int received;
+                    try
+                    {
+                        received = udpSocket.ReceiveFrom(datagramBuf, ref remoteEp);
+                    }
+                    catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
+                    {
+                        continue;
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        break;
+                    }
+                    catch (SocketException)
+                    {
+                        if (cts.IsCancellationRequested) break;
+                        continue;
+                    }
+
+                    bytesInWindow += received;
+
+                    var status = reassembler.ProcessDatagram(datagramBuf.AsSpan(0, received), out var frame);
+                    if (status == ReassembleStatus.FrameComplete)
+                    {
+                        lastCompleteFrameId = frame.FrameId;
+
+                        if (frame.Codec == VideoCodecId.H264 && h264Decoder is not null && gpuRenderer is not null)
+                        {
+                            if (h264Decoder.DecodeAndPresent(frame.Payload, gpuRenderer))
+                            {
+                                if (framesInWindow == 0 && lastCompleteFrameId <= 5)
+                                {
+                                    Console.WriteLine($"[Client] H.264 frame #{frame.FrameId} ({frame.Payload.Length}B) decoded & presented via D3D11VA!");
+                                }
+                                framesInWindow++;
+                            }
+                        }
+                        else if (cpuFrameBuffer is not null)
+                        {
+                            bool decoded = lz4Decoder.Decode(frame.Payload, frame.Flags, frame.Width, frame.Height, cpuFrameBuffer);
+                            if (decoded)
+                            {
+                                window.UpdateFrame(cpuFrameBuffer);
+                                framesInWindow++;
+                            }
+                            else
+                            {
+                                TryRequestIdr(control, lastCompleteFrameId, frame.FrameId, ref lastIdrSentTicks, cts.Token);
+                            }
+                        }
+                    }
+
+                    if (reassembler.NeedsIdrRequest)
+                    {
+                        reassembler.ClearIdrRequest();
+                        TryRequestIdr(control, lastCompleteFrameId, reassembler.LastDroppedFrameId, ref lastIdrSentTicks, cts.Token);
+                    }
+
+                    long now = Stopwatch.GetTimestamp();
+                    long elapsed = now - statsStart;
+                    if (elapsed >= Stopwatch.Frequency / 2)
+                    {
+                        double sec = (double)elapsed / Stopwatch.Frequency;
+                        double fps = framesInWindow / sec;
+                        double mbps = (bytesInWindow * 8.0) / (sec * 1_000_000.0);
+                        double rtt = Volatile.Read(ref latestRttMs);
+                        string modeTag = viewOnly ? " [VIEW-ONLY]" : "";
+
+                        window.UpdateTitle(
+                            $"Glacier.Remote{modeTag} [{window.RendererName} | {codecLabel}] — {handshake.Width}x{handshake.Height} | {fps:F1} FPS | {rtt:F2} ms RTT | {mbps:F2} Mbps | Drops: {reassembler.TotalFramesDropped}");
+                        window.UpdateTelemetry(
+                            $"{codecLabel}  •  {fps:F0} FPS  •  {rtt:F1} ms  •  {mbps:F2} Mbps  •  Drops: {reassembler.TotalFramesDropped}");
+
+                        statsStart = now;
+                        framesInWindow = 0;
+                        bytesInWindow = 0;
+                    }
+                }
+            }
+            finally
+            {
+                h264Decoder?.Dispose();
+            }
+        }, cts.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        // Run Win32 UI message loop on main thread until window closes
+        window.RunMessageLoop();
+
+        cts.Cancel();
+        try { udpSocket.Close(); } catch { }
+        try { await Task.WhenAll(controlReadTask, pingTask, videoRecvTask).ConfigureAwait(false); } catch { }
+        return 0;
+    }
+
+    private static void TryRequestIdr(
+        TcpControlChannel control,
+        uint lastCompleteFrameId,
+        uint droppedFrameId,
+        ref long lastIdrSentTicks,
+        CancellationToken ct)
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (now - lastIdrSentTicks < Stopwatch.Frequency * 4 / 10)
+        {
+            return; // Throttle IDR requests to 2.5 Hz max to prevent Wi-Fi IDR storms
+        }
+
+        lastIdrSentTicks = now;
+        _ = control.SendAsync(PacketType.RequestIdr, new RequestIdrPayload
+        {
+            LastCompleteFrameId = lastCompleteFrameId,
+            DroppedFrameId = droppedFrameId
+        }, cancellationToken: ct);
+    }
+
+    private static void PrintUsage()
+    {
+        Console.WriteLine("Usage: Glacier.Remote.Client [options]");
+        Console.WriteLine("  --host <ip|name>    Host IP/hostname (omit to auto-discover on LAN)");
+        Console.WriteLine("  --port <port>       TCP control port (default: 47891)");
+        Console.WriteLine("  --view-only         Disable sending mouse/keyboard input (safe for loopback tests)");
+    }
+}

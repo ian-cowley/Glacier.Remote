@@ -1,0 +1,73 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Glacier.Remote"
+           Manufacturer="Glacier Software"
+           Version="2.0.0.0"
+           UpgradeCode="E4A9D7C2-8B15-4F31-9C26-7A5E1B0F4D89"
+           Scope="perMachine">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Glacier.Remote is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="Glacier.Remote" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Glacier.Remote" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <!-- All self-contained binaries (App, Client, Host) -->
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="!(bindpath.Payload)\**" />
+    </ComponentGroup>
+
+    <!-- Start Menu & Desktop Shortcuts -->
+    <ComponentGroup Id="AppShortcuts">
+      <Component Id="StartMenuShortcutComp" Directory="ApplicationProgramsFolder" Guid="A91C3E44-5B27-4A9E-8F11-2D6B7C8E3011">
+        <Shortcut Id="StartMenuShortcut"
+                  Name="Glacier.Remote"
+                  Description="Ultra-Low-Latency LAN Remote Desktop"
+                  Target="[INSTALLFOLDER]Glacier.Remote.App.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="CleanStartMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\GlacierSoftware\Glacier.Remote" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="DesktopShortcutComp" Directory="DesktopFolder" Guid="B72D4F55-6C38-4B0F-9E22-3E7C8D9F4122">
+        <Shortcut Id="DesktopShortcut"
+                  Name="Glacier.Remote"
+                  Description="Ultra-Low-Latency LAN Remote Desktop"
+                  Target="[INSTALLFOLDER]Glacier.Remote.App.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\GlacierSoftware\Glacier.Remote" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Open Windows Defender Firewall LAN ports (TCP 47891, UDP 47890 & 47892) -->
+    <CustomAction Id="AddFirewallRules"
+                  Directory="System64Folder"
+                  ExeCommand="[System64Folder]cmd.exe /c &quot;netsh advfirewall firewall add rule name=&quot;Glacier.Remote Control (TCP 47891)&quot; dir=in action=allow protocol=TCP localport=47891 &amp; netsh advfirewall firewall add rule name=&quot;Glacier.Remote Discovery (UDP 47890)&quot; dir=in action=allow protocol=UDP localport=47890 &amp; netsh advfirewall firewall add rule name=&quot;Glacier.Remote Video (UDP 47892)&quot; dir=in action=allow protocol=UDP localport=47892&quot;"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
+    <CustomAction Id="RemoveFirewallRules"
+                  Directory="System64Folder"
+                  ExeCommand="[System64Folder]cmd.exe /c &quot;netsh advfirewall firewall delete rule name=&quot;Glacier.Remote Control (TCP 47891)&quot; &amp; netsh advfirewall firewall delete rule name=&quot;Glacier.Remote Discovery (UDP 47890)&quot; &amp; netsh advfirewall firewall delete rule name=&quot;Glacier.Remote Video (UDP 47892)&quot;&quot;"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="AddFirewallRules" After="InstallFiles" Condition="NOT Installed" />
+      <Custom Action="RemoveFirewallRules" After="RemoveFiles" Condition="REMOVE=&quot;ALL&quot;" />
+    </InstallExecuteSequence>
+
+    <Feature Id="MainFeature" Title="Glacier.Remote" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="AppShortcuts" />
+    </Feature>
+  </Package>
+</Wix>

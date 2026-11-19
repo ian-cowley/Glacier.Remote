@@ -1,0 +1,42 @@
+# Build outputs
+bin/
+obj/
+out/
+dist/
+obj-installer/
+publish-*/
+
+# Installers, binaries & signing artifacts
+*.msi
+*.run
+*.exe
+*.dll
+*.pdb
+*.wixpdb
+*.cab
+*.tar.gz
+*.zip
+*.pfx
+*.p12
+*.cer
+*.crt
+*.key
+*.pem
+
+# Secrets & local config
+*.env
+*.env.*
+appsettings.json
+appsettings.*.json
+*.vault
+*.secret
+machines.json
+
+# IDE & OS
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+.DS_Store
+Thumbs.db

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Description>Linux /dev/uinput input injector and PipeWire/X11 capture interfaces for Glacier.Remote.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Glacier.Remote.Protocol\Glacier.Remote.Protocol.csproj" />
+  </ItemGroup>
+</Project>

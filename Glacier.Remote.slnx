@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Glacier.Remote.Protocol/Glacier.Remote.Protocol.csproj" />
+    <Project Path="src/Glacier.Remote.Capture.Windows/Glacier.Remote.Capture.Windows.csproj" />
+    <Project Path="src/Glacier.Remote.Capture.Linux/Glacier.Remote.Capture.Linux.csproj" />
+    <Project Path="src/Glacier.Remote.Host/Glacier.Remote.Host.csproj" />
+    <Project Path="src/Glacier.Remote.Client/Glacier.Remote.Client.csproj" />
+    <Project Path="src/Glacier.Remote.App/Glacier.Remote.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Glacier.Remote.Tests/Glacier.Remote.Tests.csproj" />
+  </Folder>
+</Solution>

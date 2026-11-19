@@ -1,0 +1,54 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Glacier.Remote.App.Views.MachineDialog"
+        Width="440" Height="420"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#0F172A"
+        Title="Machine Settings">
+  <Grid RowDefinitions="Auto,*,Auto" Margin="22">
+    <TextBlock x:Name="HeaderText" Text="Add Remote Machine" FontSize="18" FontWeight="SemiBold" Foreground="#F8FAFC" Margin="0,0,0,16" />
+
+    <StackPanel Grid.Row="1" Spacing="12">
+      <StackPanel Spacing="4">
+        <TextBlock Text="Display Name" FontSize="12" Foreground="#94A3B8" />
+        <TextBox x:Name="NameBox" Watermark="e.g. Fedora 45 Workstation" />
+      </StackPanel>
+
+      <Grid ColumnDefinitions="*,10,110">
+        <StackPanel Spacing="4">
+          <TextBlock Text="Host / LAN IP Address" FontSize="12" Foreground="#94A3B8" />
+          <TextBox x:Name="HostBox" Watermark="e.g. 192.168.1.100" />
+        </StackPanel>
+        <StackPanel Grid.Column="2" Spacing="4">
+          <TextBlock Text="TCP Port" FontSize="12" Foreground="#94A3B8" />
+          <TextBox x:Name="PortBox" Text="47891" />
+        </StackPanel>
+      </Grid>
+
+      <Grid ColumnDefinitions="*,10,*">
+        <StackPanel Spacing="4">
+          <TextBlock Text="Operating System" FontSize="12" Foreground="#94A3B8" />
+          <ComboBox x:Name="PlatformBox" HorizontalAlignment="Stretch" SelectedIndex="0">
+            <ComboBoxItem Content="Linux" />
+            <ComboBoxItem Content="Windows" />
+            <ComboBoxItem Content="macOS" />
+          </ComboBox>
+        </StackPanel>
+        <StackPanel Grid.Column="2" VerticalAlignment="Bottom" Margin="0,0,0,4">
+          <CheckBox x:Name="ViewOnlyCheck" Content="View-Only (No Input)" Foreground="#E2E8F0" />
+        </StackPanel>
+      </Grid>
+
+      <StackPanel Spacing="4">
+        <TextBlock Text="Notes (optional)" FontSize="12" Foreground="#94A3B8" />
+        <TextBox x:Name="NotesBox" Watermark="e.g. Upstairs office desktop" />
+      </StackPanel>
+    </StackPanel>
+
+    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,18,0,0">
+      <Button Classes="secondary" Content="Cancel" Click="OnCancelClick" />
+      <Button Classes="primary" Content="Save Machine" Click="OnSaveClick" />
+    </StackPanel>
+  </Grid>
+</Window>

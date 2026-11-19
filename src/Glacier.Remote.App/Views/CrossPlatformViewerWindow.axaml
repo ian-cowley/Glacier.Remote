@@ -1,0 +1,21 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Glacier.Remote.App.Views.CrossPlatformViewerWindow"
+        Width="1280" Height="760"
+        Background="#000000"
+        Title="Glacier.Remote Viewer">
+  <Grid Background="#000000">
+    <Image x:Name="FrameImage"
+           Stretch="Fill"
+           PointerMoved="OnPointerMoved"
+           PointerPressed="OnPointerPressed"
+           PointerReleased="OnPointerReleased"
+           PointerWheelChanged="OnPointerWheelChanged" />
+    <TextBlock x:Name="StatusOverlay"
+               Text="Connecting..."
+               HorizontalAlignment="Center"
+               VerticalAlignment="Center"
+               Foreground="#94A3B8"
+               FontSize="16" />
+  </Grid>
+</Window>
