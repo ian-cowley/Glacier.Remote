@@ -748,9 +748,27 @@ internal static class Program
 
                 if (status != CaptureStatus.FrameCaptured)
                 {
-                    // Preserve pending IDR request until next captured frame
-                    if (idrRequested) Volatile.Write(ref forceIdr, 1);
-                    continue;
+                    // Static Windows desktop: if an IDR keyframe was requested (initial connect, Refresh, or lost slice),
+                    // immediately re-encode the cached VRAM desktop texture instead of starving until a pixel changes.
+                    if (idrRequested && capture.TryReplayLastGpuFrame(texPtr =>
+                    {
+                        long encStart = Stopwatch.GetTimestamp();
+                        encodedBytes = activeEncoder.EncodeGpuTexture(
+                            (ID3D11Texture2D*)texPtr,
+                            forceKeyFrame: true,
+                            bitstreamBuf,
+                            out isKeyFrame);
+                        encodeMs = (Stopwatch.GetTimestamp() - encStart) * 1000.0 / Stopwatch.Frequency;
+                    }) && encodedBytes > 0)
+                    {
+                        // Fall through to send the replayed IDR keyframe immediately
+                    }
+                    else
+                    {
+                        // Preserve pending IDR request until next captured frame
+                        if (idrRequested) Volatile.Write(ref forceIdr, 1);
+                        continue;
+                    }
                 }
 
                 if (encodedBytes <= 0)

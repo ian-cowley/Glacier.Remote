@@ -226,7 +226,9 @@ internal static class Program
             EndPoint remoteEp = new IPEndPoint(IPAddress.Any, 0);
 
             long statsStart = Stopwatch.GetTimestamp();
+            long connectStart = statsStart;
             long framesInWindow = 0;
+            long totalFramesPresented = 0;
             long bytesInWindow = 0;
             long lastIdrSentTicks = 0;
             uint lastCompleteFrameId = 0;
@@ -237,14 +239,14 @@ internal static class Program
             {
                 while (!cts.IsCancellationRequested)
                 {
-                    int received;
+                    int received = 0;
                     try
                     {
                         received = udpSocket.ReceiveFrom(datagramBuf, ref remoteEp);
                     }
                     catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
                     {
-                        continue;
+                        received = 0;
                     }
                     catch (ObjectDisposedException)
                     {
@@ -253,49 +255,64 @@ internal static class Program
                     catch (SocketException)
                     {
                         if (cts.IsCancellationRequested) break;
-                        continue;
+                        received = 0;
                     }
 
-                    bytesInWindow += received;
-
-                    var status = reassembler.ProcessDatagram(datagramBuf.AsSpan(0, received), out var frame);
-                    if (status == ReassembleStatus.FrameComplete)
+                    if (received > 0)
                     {
-                        lastCompleteFrameId = frame.FrameId;
+                        bytesInWindow += received;
 
-                        if (frame.Codec == VideoCodecId.H264 && h264Decoder is not null && gpuRenderer is not null)
+                        var status = reassembler.ProcessDatagram(datagramBuf.AsSpan(0, received), out var frame);
+                        if (status == ReassembleStatus.FrameComplete)
                         {
-                            if (h264Decoder.DecodeAndPresent(frame.Payload, gpuRenderer))
+                            lastCompleteFrameId = frame.FrameId;
+
+                            if (frame.Codec == VideoCodecId.H264 && h264Decoder is not null && gpuRenderer is not null)
                             {
-                                if (framesInWindow == 0 && lastCompleteFrameId <= 5)
+                                if (h264Decoder.DecodeAndPresent(frame.Payload, gpuRenderer))
                                 {
-                                    Console.WriteLine($"[Client] H.264 frame #{frame.FrameId} ({frame.Payload.Length}B) decoded & presented via D3D11VA!");
+                                    if (framesInWindow == 0 && lastCompleteFrameId <= 5)
+                                    {
+                                        Console.WriteLine($"[Client] H.264 frame #{frame.FrameId} ({frame.Payload.Length}B) decoded & presented via D3D11VA!");
+                                    }
+                                    framesInWindow++;
+                                    totalFramesPresented++;
                                 }
-                                framesInWindow++;
+                            }
+                            else if (cpuFrameBuffer is not null)
+                            {
+                                bool decoded = lz4Decoder.Decode(frame.Payload, frame.Flags, frame.Width, frame.Height, cpuFrameBuffer);
+                                if (decoded)
+                                {
+                                    window.UpdateFrame(cpuFrameBuffer);
+                                    framesInWindow++;
+                                    totalFramesPresented++;
+                                }
+                                else
+                                {
+                                    TryRequestIdr(control, lastCompleteFrameId, frame.FrameId, ref lastIdrSentTicks, cts.Token);
+                                }
                             }
                         }
-                        else if (cpuFrameBuffer is not null)
-                        {
-                            bool decoded = lz4Decoder.Decode(frame.Payload, frame.Flags, frame.Width, frame.Height, cpuFrameBuffer);
-                            if (decoded)
-                            {
-                                window.UpdateFrame(cpuFrameBuffer);
-                                framesInWindow++;
-                            }
-                            else
-                            {
-                                TryRequestIdr(control, lastCompleteFrameId, frame.FrameId, ref lastIdrSentTicks, cts.Token);
-                            }
-                        }
-                    }
 
-                    if (reassembler.NeedsIdrRequest)
-                    {
-                        reassembler.ClearIdrRequest();
-                        TryRequestIdr(control, lastCompleteFrameId, reassembler.LastDroppedFrameId, ref lastIdrSentTicks, cts.Token);
+                        if (reassembler.NeedsIdrRequest)
+                        {
+                            reassembler.ClearIdrRequest();
+                            TryRequestIdr(control, lastCompleteFrameId, reassembler.LastDroppedFrameId, ref lastIdrSentTicks, cts.Token);
+                        }
                     }
 
                     long now = Stopwatch.GetTimestamp();
+
+                    // Auto-recover if the initial IDR keyframe lost a UDP slice on Wi-Fi
+                    if (totalFramesPresented == 0 && now - connectStart >= Stopwatch.Frequency * 7 / 10)
+                    {
+                        if (now - lastIdrSentTicks >= Stopwatch.Frequency * 12 / 10)
+                        {
+                            TryRequestIdr(control, 0, 0, ref lastIdrSentTicks, cts.Token);
+                        }
+                    }
+
                     long elapsed = now - statsStart;
                     if (elapsed >= Stopwatch.Frequency / 2)
                     {

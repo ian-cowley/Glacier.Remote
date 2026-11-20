@@ -45,6 +45,11 @@ internal sealed unsafe class D3D11SwapChainRenderer : IDisposable
 
     private ID3D11Texture2D* _inputTexture;
     private ID3D11VideoProcessorInputView* _inputView;
+    private ID3D11Texture2D* _lastNv12Texture;
+    private ID3D11VideoProcessorInputView* _lastNv12View;
+    private uint _lastNv12W;
+    private uint _lastNv12H;
+    private DXGI_FORMAT _lastNv12Fmt;
     private ID3D11VideoProcessorOutputView* _outputView;
 
     // Optional GPU hardware-composited remote cursor overlay (Stream 1 on VideoProcessorBlt)
@@ -63,6 +68,7 @@ internal sealed unsafe class D3D11SwapChainRenderer : IDisposable
     private int _clientHeight;
     private bool _allowTearing;
     private bool _hasCpuInputFrame;
+    private bool _hasGpuInputFrame;
     private bool _disposed;
 
     public bool AllowTearing => _allowTearing;
@@ -263,6 +269,33 @@ internal sealed unsafe class D3D11SwapChainRenderer : IDisposable
         _inputView = inputView;
 
         CreateOutputView();
+        ClearBackBufferDark();
+    }
+
+    private void ClearBackBufferDark()
+    {
+        if (_swapChain == null || _device == null || _context == null) return;
+        ID3D11Texture2D* backBuffer = null;
+        ID3D11RenderTargetView* rtv = null;
+        Guid tex2dGuid = typeof(ID3D11Texture2D).GUID;
+        if (SUCCEEDED(_swapChain->GetBuffer(0, &tex2dGuid, (void**)&backBuffer)) && backBuffer != null)
+        {
+            try
+            {
+                if (SUCCEEDED(_device->CreateRenderTargetView((ID3D11Resource*)backBuffer, null, &rtv)) && rtv != null)
+                {
+                    float* clearColor = stackalloc float[4] { 15f / 255f, 23f / 255f, 42f / 255f, 1f }; // #0F172A
+                    _context->ClearRenderTargetView(rtv, clearColor);
+                    rtv->Release();
+                    uint presentFlags = _allowTearing ? (uint)DXGI_PRESENT_ALLOW_TEARING : 0u;
+                    _swapChain->Present(0, presentFlags);
+                }
+            }
+            finally
+            {
+                backBuffer->Release();
+            }
+        }
     }
 
     private void CreateOutputView()
@@ -390,13 +423,83 @@ internal sealed unsafe class D3D11SwapChainRenderer : IDisposable
 
     /// <summary>
     /// Zero-copy GPU presentation for hardware-decoded NV12 (or BGRA) textures from D3D11VA.
-    /// Converts NV12 -> BGRA and hardware-scales directly onto the SwapChain back buffer in VRAM.
+    /// Copies the decoded subresource into a persistent VRAM texture so Resize/WM_PAINT can always
+    /// re-present cleanly even when the remote desktop is static, then blits NV12 -> BGRA onto the SwapChain.
     /// </summary>
     public void PresentGpuTexture(ID3D11Texture2D* gpuTexture, uint arraySlice)
     {
         lock (_renderLock)
         {
             if (_disposed || _swapChain == null || _outputView == null || gpuTexture == null) return;
+
+            D3D11_TEXTURE2D_DESC srcDesc;
+            gpuTexture->GetDesc(&srcDesc);
+
+            // Cache a persistent single-slice VRAM copy of the decoded texture so Resize() and WM_PAINT
+            // can re-blit cleanly when the remote screen is static (no new frames arriving).
+            if (_lastNv12Texture == null || _lastNv12W != srcDesc.Width || _lastNv12H != srcDesc.Height || _lastNv12Fmt != srcDesc.Format)
+            {
+                if (_lastNv12View != null) { _lastNv12View->Release(); _lastNv12View = null; }
+                if (_lastNv12Texture != null) { _lastNv12Texture->Release(); _lastNv12Texture = null; }
+
+                var copyDesc = new D3D11_TEXTURE2D_DESC
+                {
+                    Width = srcDesc.Width,
+                    Height = srcDesc.Height,
+                    MipLevels = 1,
+                    ArraySize = 1,
+                    Format = srcDesc.Format,
+                    SampleDesc = new DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
+                    Usage = D3D11_USAGE_DEFAULT,
+                    BindFlags = 0,
+                    CPUAccessFlags = 0,
+                    MiscFlags = 0
+                };
+
+                ID3D11Texture2D* copyTex = null;
+                HRESULT hrCreate = _device->CreateTexture2D(&copyDesc, null, &copyTex);
+                if (SUCCEEDED(hrCreate) && copyTex != null)
+                {
+                    var viewDesc = new D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC
+                    {
+                        FourCC = 0,
+                        ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D,
+                        Anonymous = new D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC._Anonymous_e__Union
+                        {
+                            Texture2D = new D3D11_TEX2D_VPIV { MipSlice = 0, ArraySlice = 0 }
+                        }
+                    };
+                    ID3D11VideoProcessorInputView* copyView = null;
+                    HRESULT hrView = _videoDevice->CreateVideoProcessorInputView((ID3D11Resource*)copyTex, _vpEnumerator, &viewDesc, &copyView);
+                    if (SUCCEEDED(hrView) && copyView != null)
+                    {
+                        _lastNv12Texture = copyTex;
+                        _lastNv12View = copyView;
+                        _lastNv12W = srcDesc.Width;
+                        _lastNv12H = srcDesc.Height;
+                        _lastNv12Fmt = srcDesc.Format;
+                    }
+                    else
+                    {
+                        Console.WriteLine($"[D3D11] CreateVideoProcessorInputView (copy {srcDesc.Width}x{srcDesc.Height} fmt={srcDesc.Format}) failed: 0x{(uint)hrView:X8}");
+                        copyTex->Release();
+                    }
+                }
+                else
+                {
+                    Console.WriteLine($"[D3D11] CreateTexture2D (copy {srcDesc.Width}x{srcDesc.Height} fmt={srcDesc.Format}) failed: 0x{(uint)hrCreate:X8}");
+                }
+            }
+
+            if (_lastNv12Texture != null && _lastNv12View != null)
+            {
+                _context->CopySubresourceRegion(
+                    (ID3D11Resource*)_lastNv12Texture, 0, 0, 0, 0,
+                    (ID3D11Resource*)gpuTexture, arraySlice, null);
+                _hasGpuInputFrame = true;
+                BlitInputViewAndPresent(_lastNv12View);
+                return;
+            }
 
             var inputViewDesc = new D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC
             {
@@ -415,7 +518,11 @@ internal sealed unsafe class D3D11SwapChainRenderer : IDisposable
                 &inputViewDesc,
                 &tmpView);
 
-            if (FAILED(hr) || tmpView == null) return;
+            if (FAILED(hr) || tmpView == null)
+            {
+                Console.WriteLine($"[D3D11] CreateVideoProcessorInputView (direct slice={arraySlice}) failed: 0x{(uint)hr:X8}");
+                return;
+            }
 
             try
             {
@@ -462,8 +569,15 @@ internal sealed unsafe class D3D11SwapChainRenderer : IDisposable
     {
         lock (_renderLock)
         {
-            if (_disposed || !_hasCpuInputFrame || _swapChain == null || _outputView == null) return;
-            BlitAndPresent();
+            if (_disposed || _swapChain == null || _outputView == null) return;
+            if (_hasGpuInputFrame && _lastNv12View != null)
+            {
+                BlitInputViewAndPresent(_lastNv12View);
+            }
+            else if (_hasCpuInputFrame)
+            {
+                BlitAndPresent();
+            }
         }
     }
 
@@ -510,9 +624,17 @@ internal sealed unsafe class D3D11SwapChainRenderer : IDisposable
             if (SUCCEEDED(hr))
             {
                 CreateOutputView();
-                if (_hasCpuInputFrame)
+                if (_hasGpuInputFrame && _lastNv12View != null)
+                {
+                    BlitInputViewAndPresent(_lastNv12View);
+                }
+                else if (_hasCpuInputFrame)
                 {
                     BlitAndPresent();
+                }
+                else
+                {
+                    ClearBackBufferDark();
                 }
             }
         }
@@ -565,7 +687,11 @@ internal sealed unsafe class D3D11SwapChainRenderer : IDisposable
             // Fallback to single-stream blit if GPU doesn't support 2-stream alpha compositing
             hr = _videoContext->VideoProcessorBlt(_videoProcessor, _outputView, 0, 1, streams);
         }
-        if (FAILED(hr)) return;
+        if (FAILED(hr))
+        {
+            Console.WriteLine($"[D3D11] VideoProcessorBlt failed: 0x{(uint)hr:X8}");
+            return;
+        }
 
         uint presentFlags = _allowTearing ? (uint)DXGI_PRESENT_ALLOW_TEARING : 0u;
         _swapChain->Present(0, presentFlags);
@@ -580,6 +706,9 @@ internal sealed unsafe class D3D11SwapChainRenderer : IDisposable
 
             if (_cursorView != null) { _cursorView->Release(); _cursorView = null; }
             if (_cursorTexture != null) { _cursorTexture->Release(); _cursorTexture = null; }
+
+            if (_lastNv12View != null) { _lastNv12View->Release(); _lastNv12View = null; }
+            if (_lastNv12Texture != null) { _lastNv12Texture->Release(); _lastNv12Texture = null; }
 
             if (_outputView != null) { _outputView->Release(); _outputView = null; }
             if (_inputView != null) { _inputView->Release(); _inputView = null; }

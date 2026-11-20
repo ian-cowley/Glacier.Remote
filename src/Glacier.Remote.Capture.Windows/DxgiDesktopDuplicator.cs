@@ -42,6 +42,8 @@ public sealed unsafe class DxgiDesktopDuplicator : IScreenCapture
     private ID3D11DeviceContext* _context;
     private IDXGIOutputDuplication* _duplication;
     private ID3D11Texture2D* _stagingTexture;
+    private ID3D11Texture2D* _lastGpuTexture;
+    private bool _hasLastGpuFrame;
     private DXGI_FORMAT _stagingFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
 
     private int _nativeWidth;
@@ -360,6 +362,7 @@ public sealed unsafe class DxgiDesktopDuplicator : IScreenCapture
 
             try
             {
+                CacheLastGpuTexture(desktopTexture);
                 onGpuTexture((nint)desktopTexture);
             }
             finally
@@ -377,6 +380,53 @@ public sealed unsafe class DxgiDesktopDuplicator : IScreenCapture
             }
 
             _duplication->ReleaseFrame();
+        }
+    }
+
+    /// <summary>
+    /// Replays the last captured VRAM desktop texture without requiring a new DXGI desktop change.
+    /// Critical for serving immediate IDR keyframes on static Windows desktops (reconnects, packet loss, Refresh).
+    /// </summary>
+    public bool TryReplayLastGpuFrame(Action<nint> onGpuTexture)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_hasLastGpuFrame || _lastGpuTexture == null) return false;
+        onGpuTexture((nint)_lastGpuTexture);
+        return true;
+    }
+
+    private void CacheLastGpuTexture(ID3D11Texture2D* desktopTexture)
+    {
+        D3D11_TEXTURE2D_DESC srcDesc;
+        desktopTexture->GetDesc(&srcDesc);
+
+        if (_lastGpuTexture == null)
+        {
+            var cacheDesc = new D3D11_TEXTURE2D_DESC
+            {
+                Width = srcDesc.Width,
+                Height = srcDesc.Height,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = srcDesc.Format,
+                SampleDesc = new DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
+                Usage = D3D11_USAGE_DEFAULT,
+                BindFlags = 0,
+                CPUAccessFlags = 0,
+                MiscFlags = 0
+            };
+
+            ID3D11Texture2D* cached = null;
+            if (SUCCEEDED(_device->CreateTexture2D(&cacheDesc, null, &cached)) && cached != null)
+            {
+                _lastGpuTexture = cached;
+            }
+        }
+
+        if (_lastGpuTexture != null)
+        {
+            _context->CopyResource((ID3D11Resource*)_lastGpuTexture, (ID3D11Resource*)desktopTexture);
+            _hasLastGpuFrame = true;
         }
     }
 
@@ -616,6 +666,8 @@ public sealed unsafe class DxgiDesktopDuplicator : IScreenCapture
 
     private void ReleaseResources()
     {
+        _hasLastGpuFrame = false;
+        if (_lastGpuTexture != null) { _lastGpuTexture->Release(); _lastGpuTexture = null; }
         if (_stagingTexture != null) { _stagingTexture->Release(); _stagingTexture = null; }
         if (_duplication != null) { _duplication->Release(); _duplication = null; }
         if (_context != null) { _context->Release(); _context = null; }
