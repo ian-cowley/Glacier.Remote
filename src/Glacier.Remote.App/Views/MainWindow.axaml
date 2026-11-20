@@ -2,23 +2,22 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:models="using:Glacier.Remote.App.Models"
         x:Class="Glacier.Remote.App.Views.MainWindow"
-        Width="1040" Height="680"
-        MinWidth="820" MinHeight="540"
+        Width="1080" Height="700"
+        MinWidth="860" MinHeight="560"
         WindowStartupLocation="CenterScreen"
+        Icon="avares://Glacier.Remote.App/Assets/glacier-remote.ico"
         Background="#0B0F17"
         Title="Glacier.Remote — LAN Remote Desktop">
 
-  <Grid ColumnDefinitions="275,*">
+  <Grid ColumnDefinitions="285,*">
     <!-- Left Sidebar -->
     <Border Grid.Column="0" Background="#0F1522" BorderBrush="#1E293B" BorderThickness="0,0,1,0" Padding="20">
       <Grid RowDefinitions="Auto,*,Auto">
         <!-- Brand Header -->
-        <StackPanel Spacing="4" Margin="0,2,0,24">
-          <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-            <Border Width="34" Height="34" CornerRadius="9" Background="#0EA5E9">
-              <TextBlock Text="G" FontSize="19" FontWeight="Bold" Foreground="#FFFFFF"
-                         HorizontalAlignment="Center" VerticalAlignment="Center" />
-            </Border>
+        <StackPanel Spacing="4" Margin="0,2,0,22">
+          <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
+            <Image Source="avares://Glacier.Remote.App/Assets/glacier-remote.png"
+                   Width="38" Height="38" />
             <StackPanel VerticalAlignment="Center">
               <TextBlock Text="Glacier.Remote" FontSize="17" FontWeight="Bold" Foreground="#F8FAFC" />
               <TextBlock Text="Zero-Copy LAN Desktop" FontSize="11" Foreground="#38BDF8" />
@@ -26,7 +25,7 @@
           </StackPanel>
         </StackPanel>
 
-        <!-- Stats & Info -->
+        <!-- Stats & Local Machine Info -->
         <StackPanel Grid.Row="1" Spacing="12">
           <TextBlock Text="NETWORK OVERVIEW" FontSize="11" FontWeight="SemiBold" Foreground="#64748B" LetterSpacing="1" />
 
@@ -44,10 +43,23 @@
           </Border>
 
           <Border Background="#131A26" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="10" Padding="14">
-            <StackPanel Spacing="4">
-              <TextBlock Text="This Machine" FontSize="11" Foreground="#64748B" />
-              <TextBlock x:Name="LocalMachineNameText" Text="WORKSTATION" FontSize="13" FontWeight="SemiBold" Foreground="#E2E8F0" />
+            <StackPanel Spacing="6">
+              <TextBlock Text="THIS MACHINE" FontSize="10" FontWeight="SemiBold" Foreground="#64748B" LetterSpacing="0.8" />
+              <TextBlock x:Name="LocalMachineNameText" Text="WORKSTATION" FontSize="14" FontWeight="SemiBold" Foreground="#F8FAFC" />
               <TextBlock x:Name="LocalPlatformText" Text="Windows • D3D11VA + NVENC" FontSize="11" Foreground="#94A3B8" />
+              <Border Background="#0B0F17" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="7" Padding="9,6" Margin="0,4,0,0">
+                <DockPanel>
+                  <Button DockPanel.Dock="Right" Classes="secondary" Padding="7,3" FontSize="11"
+                          ToolTip.Tip="Copy LAN IP to clipboard" Click="OnCopyLocalIpClick">
+                    <PathIcon Width="12" Height="12"
+                              Data="M16 1H4C2.9 1 2 1.9 2 3V17H4V3H16V1ZM19 5H8C6.9 5 6 5.9 6 7V21C6 22.1 6.9 23 8 23H19C20.1 23 21 22.1 21 21V7C21 5.9 20.1 5 19 5ZM19 21H8V7H19V21Z" />
+                  </Button>
+                  <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="LAN IP" FontSize="9" Foreground="#64748B" />
+                    <TextBlock x:Name="LocalIpText" Text="127.0.0.1" FontSize="12" FontWeight="SemiBold" Foreground="#38BDF8" />
+                  </StackPanel>
+                </DockPanel>
+              </Border>
             </StackPanel>
           </Border>
         </StackPanel>
@@ -64,11 +76,24 @@
 
             <TextBlock x:Name="HostBackendText" Text="Windows User Service" FontSize="11" Foreground="#64748B" />
 
+            <ProgressBar x:Name="HostActionProgress" IsIndeterminate="True" Height="2"
+                         Foreground="#38BDF8" Background="#1E293B" IsVisible="False" />
+
             <Grid ColumnDefinitions="*,8,*">
-              <Button x:Name="StartHostBtn" Classes="success" Content="Start" HorizontalAlignment="Stretch"
-                      HorizontalContentAlignment="Center" Click="OnStartHostClick" />
-              <Button x:Name="StopHostBtn" Grid.Column="2" Classes="danger" Content="Stop" HorizontalAlignment="Stretch"
-                      HorizontalContentAlignment="Center" Click="OnStopHostClick" />
+              <Button x:Name="StartHostBtn" Classes="success" HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Center" Click="OnStartHostClick">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <PathIcon Width="11" Height="11" Data="M8 5V19L19 12L8 5Z" />
+                  <TextBlock Text="Start" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+              <Button x:Name="StopHostBtn" Grid.Column="2" Classes="danger" HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Center" Click="OnStopHostClick">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <PathIcon Width="10" Height="10" Data="M6 6H18V18H6V6Z" />
+                  <TextBlock Text="Stop" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
             </Grid>
 
             <CheckBox x:Name="AutoStartCheck" Content="Auto-start on login" FontSize="12"
@@ -79,43 +104,72 @@
     </Border>
 
     <!-- Main Content Workspace -->
-    <Grid Grid.Column="1" RowDefinitions="Auto,*,Auto">
+    <Grid Grid.Column="1" RowDefinitions="Auto,Auto,*,Auto">
       <!-- Top Bar -->
-      <Border Grid.Row="0" Background="#0D131F" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="24,18">
+      <Border Grid.Row="0" Background="#0D131F" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="24,16">
         <Grid ColumnDefinitions="*,Auto">
           <StackPanel VerticalAlignment="Center">
             <TextBlock Text="Remote Machines" FontSize="20" FontWeight="Bold" Foreground="#F8FAFC" />
-            <TextBlock Text="Connect over LAN with hardware H.264 &amp; zero-copy D3D11VA" FontSize="12" Foreground="#94A3B8" />
+            <TextBlock Text="Zero-copy hardware H.264, multi-monitor switching &amp; clipboard sync" FontSize="12" Foreground="#94A3B8" />
           </StackPanel>
           <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-            <Button Classes="secondary" Content="Refresh Status" Click="OnRefreshClick" />
-            <Button Classes="primary" Content="+ Add Machine" Click="OnAddMachineClick" />
+            <Button x:Name="RefreshBtn" Classes="secondary" Click="OnRefreshClick" ToolTip.Tip="Re-probe online status and latency">
+              <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                <PathIcon Width="13" Height="13" Data="M17.65 6.35A7.958 7.958 0 0 0 12 4C7.58 4 4.01 7.58 4.01 12S7.58 20 12 20C15.73 20 18.84 17.45 19.73 14H17.65C16.83 16.33 14.61 18 12 18C8.69 18 6 15.31 6 12S8.69 6 12 6C13.66 6 15.14 6.69 16.22 7.78L13 11H20V4L17.65 6.35Z" />
+                <TextBlock Text="Refresh" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Button Classes="primary" Click="OnAddMachineClick">
+              <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                <PathIcon Width="12" Height="12" Data="M19 13H13V19H11V13H5V11H11V5H13V11H19V13Z" />
+                <TextBlock Text="Add Machine" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
           </StackPanel>
         </Grid>
       </Border>
 
+      <!-- Sleek 2px Indeterminate Activity Indicator -->
+      <ProgressBar x:Name="GlobalBusyBar" Grid.Row="1" IsIndeterminate="True" Height="2"
+                   Foreground="#38BDF8" Background="Transparent" IsVisible="False" />
+
       <!-- Scrollable Machines List -->
-      <ScrollViewer Grid.Row="1" Padding="24,20">
-        <StackPanel Spacing="24">
+      <ScrollViewer Grid.Row="2" Padding="24,18">
+        <StackPanel Spacing="22">
+          <!-- Search & Quick Connect Bar -->
+          <Grid ColumnDefinitions="*,10,Auto">
+            <TextBox x:Name="SearchOrQuickConnectBox"
+                     Watermark="Filter saved machines, or enter any LAN IP (e.g. 192.168.1.200) and press Enter to Quick Connect..."
+                     TextChanged="OnSearchTextChanged"
+                     KeyDown="OnQuickConnectKeyDown" />
+            <Button Grid.Column="2" Classes="secondary" Click="OnQuickConnectClick" ToolTip.Tip="Connect directly to the typed IP/hostname">
+              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <PathIcon Width="13" Height="13" Data="M10 17L15 12L10 7V17ZM4 5H6V19H4V5ZM18 5H20V19H18V5Z" />
+                <TextBlock Text="Quick Connect" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+          </Grid>
+
           <!-- Saved Machines Section -->
           <StackPanel Spacing="12">
-            <TextBlock Text="SAVED MACHINES" FontSize="11" FontWeight="SemiBold" Foreground="#64748B" LetterSpacing="1" />
+            <TextBlock Text="SAVED MACHINES (DOUBLE-CLICK TO CONNECT)" FontSize="11" FontWeight="SemiBold" Foreground="#64748B" LetterSpacing="1" />
 
             <TextBlock x:Name="EmptySavedHint"
-                       Text="No saved machines yet. Click '+ Add Machine' or save a discovered LAN host below."
+                       Text="No saved machines match. Click '+ Add Machine' or save a discovered LAN host below."
                        Foreground="#64748B" FontSize="13" IsVisible="False" />
 
             <ItemsControl x:Name="SavedMachinesList">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="models:MachineEntry">
                   <Border Background="#131A26" BorderBrush="#1E293B" BorderThickness="1"
-                          CornerRadius="12" Padding="18,14" Margin="0,0,0,10">
+                          CornerRadius="12" Padding="18,14" Margin="0,0,0,10"
+                          DoubleTapped="OnMachineCardDoubleTapped" Tag="{Binding}">
                     <Grid ColumnDefinitions="*,Auto">
                       <StackPanel Spacing="4" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                           <Ellipse Width="10" Height="10" Fill="{Binding StatusColor}" VerticalAlignment="Center" />
                           <TextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold" Foreground="#F8FAFC" />
-                          <Border Background="#1E293B" CornerRadius="6" Padding="7,2" VerticalAlignment="Center">
+                          <Border Background="#1E293B" CornerRadius="6" Padding="8,2" VerticalAlignment="Center">
                             <TextBlock Text="{Binding StatusText}" FontSize="11" Foreground="{Binding StatusColor}" FontWeight="SemiBold" />
                           </Border>
                         </StackPanel>
@@ -125,9 +179,18 @@
                       </StackPanel>
 
                       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <Button Classes="primary" Content="Connect" Tag="{Binding}" Click="OnConnectMachineClick" />
-                        <Button Classes="secondary" Content="Edit" Tag="{Binding}" Click="OnEditMachineClick" />
-                        <Button Classes="danger" Content="Delete" Tag="{Binding}" Click="OnDeleteMachineClick" />
+                        <Button Classes="primary" Tag="{Binding}" IsEnabled="{Binding CanConnect}" Click="OnConnectMachineClick">
+                          <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                            <PathIcon Width="13" Height="13" Data="M21 3H3C1.9 3 1 3.9 1 5V17C1 18.1 1.9 19 3 19H8V21H16V19H21C22.1 19 23 18.1 23 17V5C23 3.9 22.1 3 21 3ZM21 17H3V5H21V17Z" />
+                            <TextBlock Text="{Binding ConnectButtonText}" VerticalAlignment="Center" />
+                          </StackPanel>
+                        </Button>
+                        <Button Classes="secondary" Tag="{Binding}" Click="OnEditMachineClick" ToolTip.Tip="Edit machine">
+                          <PathIcon Width="13" Height="13" Data="M3 17.25V21H6.75L17.81 9.94L14.06 6.19L3 17.25ZM20.71 7.04C21.1 6.65 21.1 6.02 20.71 5.63L18.37 3.29C17.98 2.9 17.35 2.9 16.96 3.29L15.13 5.12L18.88 8.87L20.71 7.04Z" />
+                        </Button>
+                        <Button Classes="danger" Tag="{Binding}" Click="OnDeleteMachineClick" ToolTip.Tip="Delete machine">
+                          <PathIcon Width="13" Height="13" Data="M6 19C6 20.1 6.9 21 8 21H16C17.1 21 18 20.1 18 19V7H6V19ZM19 4H15.5L14.5 3H9.5L8.5 4H5V6H19V4Z" />
+                        </Button>
                       </StackPanel>
                     </Grid>
                   </Border>
@@ -175,7 +238,7 @@
       </ScrollViewer>
 
       <!-- Bottom Status Footer -->
-      <Border Grid.Row="2" Background="#0D131F" BorderBrush="#1E293B" BorderThickness="0,1,0,0" Padding="20,9">
+      <Border Grid.Row="3" Background="#0D131F" BorderBrush="#1E293B" BorderThickness="0,1,0,0" Padding="20,9">
         <Grid ColumnDefinitions="*,16,Auto">
           <TextBlock x:Name="StatusFooterText" Text="Ready." FontSize="12" Foreground="#94A3B8"
                      TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />

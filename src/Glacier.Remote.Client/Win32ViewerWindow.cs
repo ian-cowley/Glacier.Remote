@@ -194,12 +194,16 @@ internal sealed unsafe class Win32ViewerWindow : IDisposable
         fixed (char* pClassName = className)
         fixed (char* pTitle = _pendingTitle)
         {
+            // Load embedded Win32 application icon (resource ID 32512) for title bar & taskbar
+            HICON appIcon = LoadIconW(hInstance, (char*)32512);
             var wc = new WNDCLASSEXW
             {
                 cbSize = (uint)sizeof(WNDCLASSEXW),
                 style = CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc = &WndProcStatic,
                 hInstance = hInstance,
+                hIcon = appIcon,
+                hIconSm = appIcon,
                 hCursor = LoadCursorW(HINSTANCE.NULL, IDC_ARROW),
                 lpszClassName = pClassName
             };

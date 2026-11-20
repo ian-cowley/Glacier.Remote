@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 
 namespace Glacier.Remote.App.Services;
 
@@ -9,7 +12,7 @@ public readonly record struct HostServiceStatus(
     string? HostBinaryPath);
 
 /// <summary>
-/// Cross-platform local Glacier.Remote.Host service controller.
+/// Cross-platform, non-blocking local Glacier.Remote.Host service controller.
 /// - Linux: manages ~/.config/systemd/user/glacier-remote-host.service via systemctl --user.
 /// - Windows: manages interactive user-session host process + OnLogon Task Scheduler entry
 ///   (required so DXGI Desktop Duplication &amp; SendInput run in Session 1, avoiding Session 0 isolation).
@@ -18,6 +21,35 @@ public static class HostServiceManager
 {
     private const string LinuxServiceName = "glacier-remote-host.service";
     private const string WindowsTaskName = "GlacierRemoteHost";
+
+    private static bool? s_cachedAutoStart;
+
+    public static string GetLocalLanIp()
+    {
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+
+                foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ua.Address))
+                    {
+                        string ip = ua.Address.ToString();
+                        if (!ip.StartsWith("169.254.", StringComparison.Ordinal))
+                        {
+                            return ip;
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        return "127.0.0.1";
+    }
 
     public static string? FindHostBinary()
     {
@@ -41,23 +73,36 @@ public static class HostServiceManager
         return null;
     }
 
-    public static HostServiceStatus GetStatus()
+    /// <summary>
+    /// Non-blocking async status query. Caches auto-start state unless <paramref name="refreshAutoStart"/> is true
+    /// so periodic UI polling never spawns schtasks.exe / systemctl on the UI thread.
+    /// </summary>
+    public static Task<HostServiceStatus> GetStatusAsync(bool refreshAutoStart = false) =>
+        Task.Run(() => GetStatusCore(refreshAutoStart));
+
+    private static HostServiceStatus GetStatusCore(bool refreshAutoStart)
     {
         string? binary = FindHostBinary();
 
         if (OperatingSystem.IsLinux())
         {
-            bool active = RunCommandExitCode("systemctl", $"--user is-active --quiet {LinuxServiceName}") == 0
-                          || IsHostProcessRunning();
-            bool enabled = RunCommandExitCode("systemctl", $"--user is-enabled --quiet {LinuxServiceName}") == 0;
-            return new HostServiceStatus(active, enabled, "systemd --user", binary);
+            bool active = IsHostProcessRunning()
+                          || RunCommandExitCode("systemctl", $"--user is-active --quiet {LinuxServiceName}") == 0;
+            if (refreshAutoStart || s_cachedAutoStart is null)
+            {
+                s_cachedAutoStart = RunCommandExitCode("systemctl", $"--user is-enabled --quiet {LinuxServiceName}") == 0;
+            }
+            return new HostServiceStatus(active, s_cachedAutoStart.Value, "systemd --user", binary);
         }
 
         if (OperatingSystem.IsWindows())
         {
             bool running = IsHostProcessRunning();
-            bool autoStart = RunCommandExitCode("schtasks", $"/Query /TN \"{WindowsTaskName}\"") == 0;
-            return new HostServiceStatus(running, autoStart, "Windows User Service", binary);
+            if (refreshAutoStart || s_cachedAutoStart is null)
+            {
+                s_cachedAutoStart = RunCommandExitCode("schtasks", $"/Query /TN \"{WindowsTaskName}\"") == 0;
+            }
+            return new HostServiceStatus(running, s_cachedAutoStart.Value, "Windows User Service", binary);
         }
 
         return new HostServiceStatus(IsHostProcessRunning(), false, "Local Process", binary);
@@ -146,6 +191,7 @@ public static class HostServiceManager
             {
                 EnsureLinuxSystemdUnit(binary!, fps, Math.Min(bitrateMbps, 8));
                 int code = await RunCommandAsync("systemctl", $"--user enable {LinuxServiceName}");
+                if (code == 0) s_cachedAutoStart = true;
                 return code == 0
                     ? (true, "Enabled auto-start on login (systemd --user).")
                     : (false, $"systemctl --user enable failed (exit {code}).");
@@ -153,6 +199,7 @@ public static class HostServiceManager
             else
             {
                 await RunCommandAsync("systemctl", $"--user disable {LinuxServiceName}");
+                s_cachedAutoStart = false;
                 return (true, "Disabled auto-start on login (systemd --user).");
             }
         }
@@ -165,6 +212,7 @@ public static class HostServiceManager
                 int code = await RunCommandAsync(
                     "schtasks",
                     $"/Create /F /SC ONLOGON /TN \"{WindowsTaskName}\" /TR \"{taskCmd}\"");
+                if (code == 0) s_cachedAutoStart = true;
                 return code == 0
                     ? (true, "Enabled Windows On-Logon Host Service (Task Scheduler).")
                     : (false, $"schtasks /Create failed (exit {code}).");
@@ -172,6 +220,7 @@ public static class HostServiceManager
             else
             {
                 await RunCommandAsync("schtasks", $"/Delete /F /TN \"{WindowsTaskName}\"");
+                s_cachedAutoStart = false;
                 return (true, "Disabled Windows On-Logon Host Service.");
             }
         }

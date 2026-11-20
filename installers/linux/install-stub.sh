@@ -45,14 +45,21 @@ chmod +x "${INSTALL_DIR}/Glacier.Remote.Host" "${INSTALL_DIR}/Glacier.Remote.App
 ln -sf "${INSTALL_DIR}/Glacier.Remote.App" "${BIN_DIR}/glacier-remote"
 ln -sf "${INSTALL_DIR}/Glacier.Remote.Host" "${BIN_DIR}/glacier-remote-host"
 
-# 3. Create Desktop Application Menu entry
-echo "[2/5] Creating desktop application shortcut..."
+# 3. Create Desktop Application Menu entry & icon
+echo "[2/5] Creating desktop application shortcut & icon..."
+ICON_DIR="${HOME}/.local/share/icons/hicolor/256x256/apps"
+mkdir -p "${ICON_DIR}"
+if [[ -f "${INSTALL_DIR}/glacier-remote.png" ]]; then
+    cp "${INSTALL_DIR}/glacier-remote.png" "${ICON_DIR}/glacier-remote.png"
+    gtk-update-icon-cache -f -t "${HOME}/.local/share/icons/hicolor" 2>/dev/null || true
+fi
 cat > "${DESKTOP_DIR}/glacier-remote.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Glacier.Remote
 Comment=Ultra-Low-Latency LAN Remote Desktop
 Exec=${INSTALL_DIR}/Glacier.Remote.App
+Icon=glacier-remote
 Terminal=false
 Categories=Network;RemoteAccess;Utility;
 StartupNotify=true

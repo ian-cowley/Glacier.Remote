@@ -45,7 +45,7 @@ Export-Certificate -Cert $SignCert -FilePath $PublicCerOut -Type CERT | Out-Null
 $TrustCmdOut = Join-Path $DistDir "trust-glacier-cert.cmd"
 @"
 @echo off
-echo Installing Glacier Software public certificate into Trusted Root & Trusted Publishers...
+echo Installing Glacier Software public certificate into Trusted Root and Trusted Publishers...
 certutil -addstore Root "%~dp0GlacierSoftware.cer"
 certutil -addstore TrustedPublisher "%~dp0GlacierSoftware.cer"
 echo Done! Future Glacier.Remote MSI and EXE files will be trusted on this PC.
@@ -92,7 +92,8 @@ $WxsPath = Join-Path $PSScriptRoot "windows\GlacierRemote.wxs"
 $MsiOut = Join-Path $DistDir "Glacier.Remote-$Version-win-x64.msi"
 if (Test-Path $MsiOut) { Remove-Item -Force $MsiOut }
 
-& wix build $WxsPath -arch x64 -b "Payload=$WinStage" -o $MsiOut
+$AssetsDir = Join-Path $Root "assets"
+& wix build $WxsPath -arch x64 -b "Payload=$WinStage" -b "Assets=$AssetsDir" -o $MsiOut
 if ($LASTEXITCODE -ne 0) { throw "wix build failed!" }
 
 Sign-Artifact $MsiOut
@@ -118,6 +119,8 @@ foreach ($proj in $LinProjects) {
         -o $LinStage | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for $proj" }
 }
+
+Copy-Item (Join-Path $Root "assets\glacier-remote.png") (Join-Path $LinStage "glacier-remote.png") -Force
 
 Write-Host "[4/4] Packaging Linux self-extracting .run installer..." -ForegroundColor Yellow
 $TarGzPath = Join-Path $Root "obj-installer\glacier-remote-linux-x64.tar.gz"

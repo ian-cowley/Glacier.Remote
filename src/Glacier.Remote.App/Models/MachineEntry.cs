@@ -14,6 +14,8 @@ public sealed class MachineEntry : INotifyPropertyChanged
     private bool _viewOnly;
     private string _notes = "";
     private bool _isOnline;
+    private double? _latencyMs;
+    private bool _isConnecting;
     private string _resolution = "";
     private DateTimeOffset? _lastSeen;
 
@@ -86,13 +88,52 @@ public sealed class MachineEntry : INotifyPropertyChanged
     }
 
     [JsonIgnore]
+    public double? LatencyMs
+    {
+        get => _latencyMs;
+        set
+        {
+            if (_latencyMs != value)
+            {
+                _latencyMs = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(StatusText));
+            }
+        }
+    }
+
+    [JsonIgnore]
+    public bool IsConnecting
+    {
+        get => _isConnecting;
+        set
+        {
+            if (_isConnecting != value)
+            {
+                _isConnecting = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(ConnectButtonText));
+                OnPropertyChanged(nameof(CanConnect));
+            }
+        }
+    }
+
+    [JsonIgnore]
+    public string ConnectButtonText => IsConnecting ? "Connecting..." : "Connect";
+
+    [JsonIgnore]
+    public bool CanConnect => !IsConnecting;
+
+    [JsonIgnore]
     public string EndpointText => $"{Host}:{Port}";
 
     [JsonIgnore]
     public string ModeBadge => ViewOnly ? "View-Only" : "Interactive";
 
     [JsonIgnore]
-    public string StatusText => IsOnline ? "Online" : "Offline";
+    public string StatusText => IsOnline
+        ? (LatencyMs is { } ms ? $"Online • {ms:F1} ms" : "Online")
+        : "Offline";
 
     [JsonIgnore]
     public string StatusColor => IsOnline ? "#22C55E" : "#64748B";

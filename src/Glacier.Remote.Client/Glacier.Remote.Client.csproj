@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ServerGarbageCollection>true</ServerGarbageCollection>
+    <ApplicationIcon>..\..\assets\glacier-remote.ico</ApplicationIcon>
     <Description>Glacier.Remote low-latency Win32 LAN remote desktop viewer.</Description>
   </PropertyGroup>
 

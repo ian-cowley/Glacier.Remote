@@ -4,6 +4,7 @@
         Width="440" Height="420"
         CanResize="False"
         WindowStartupLocation="CenterOwner"
+        Icon="avares://Glacier.Remote.App/Assets/glacier-remote.ico"
         Background="#0F172A"
         Title="Machine Settings">
   <Grid RowDefinitions="Auto,*,Auto" Margin="22">

@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ServerGarbageCollection>true</ServerGarbageCollection>
+    <ApplicationIcon>..\..\assets\glacier-remote.ico</ApplicationIcon>
     <Description>Glacier.Remote low-latency LAN host daemon.</Description>
   </PropertyGroup>
 
