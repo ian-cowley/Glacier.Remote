@@ -45,8 +45,11 @@ public sealed class UdpFrameReassembler : IDisposable
         public ulong[] ReceivedBitmask = Array.Empty<ulong>();
     }
 
+    public const int DefaultMaxFramePayloadBytes = 16 * 1024 * 1024;
+
     private readonly FrameSlot[] _slots;
     private readonly int _maxSlicePayloadBytes;
+    private readonly int _maxFramePayloadBytes;
     private uint _lastCompletedFrameId;
     private bool _hasCompletedFrame;
     private bool _disposed;
@@ -56,12 +59,17 @@ public sealed class UdpFrameReassembler : IDisposable
     public long TotalFramesCompleted { get; private set; }
     public long TotalFramesDropped { get; private set; }
 
-    public UdpFrameReassembler(int slotCount = 4, int maxDatagramBytes = ProtocolConstants.MaxUdpDatagramBytes)
+    public UdpFrameReassembler(
+        int slotCount = 4,
+        int maxDatagramBytes = ProtocolConstants.MaxUdpDatagramBytes,
+        int maxFramePayloadBytes = DefaultMaxFramePayloadBytes)
     {
         if (slotCount < 2) throw new ArgumentOutOfRangeException(nameof(slotCount));
+        if (maxFramePayloadBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxFramePayloadBytes));
 
         int overhead = Unsafe.SizeOf<PacketHeader>() + Unsafe.SizeOf<VideoSliceHeader>();
         _maxSlicePayloadBytes = maxDatagramBytes - overhead;
+        _maxFramePayloadBytes = maxFramePayloadBytes;
 
         _slots = new FrameSlot[slotCount];
         for (int i = 0; i < slotCount; i++)
@@ -101,13 +109,19 @@ public sealed class UdpFrameReassembler : IDisposable
             return ReassembleStatus.Ignored;
         }
 
-        int payloadOffset = packetHeaderSize + sliceHeaderSize;
-        int chunkLen = datagram.Length - payloadOffset;
-        int destOffset = sliceHeader.PacketIndex * _maxSlicePayloadBytes;
-        if (destOffset + chunkLen > (int)sliceHeader.TotalPayloadBytes)
+        if (sliceHeader.TotalPayloadBytes == 0 || sliceHeader.TotalPayloadBytes > (uint)_maxFramePayloadBytes)
         {
             return ReassembleStatus.Ignored;
         }
+
+        int payloadOffset = packetHeaderSize + sliceHeaderSize;
+        int chunkLen = datagram.Length - payloadOffset;
+        long destOffsetLong = (long)sliceHeader.PacketIndex * _maxSlicePayloadBytes;
+        if (destOffsetLong < 0 || destOffsetLong + chunkLen > sliceHeader.TotalPayloadBytes)
+        {
+            return ReassembleStatus.Ignored;
+        }
+        int destOffset = (int)destOffsetLong;
 
         FrameSlot slot = FindOrAllocateSlot(in sliceHeader, header.TimestampTicks);
 
@@ -127,12 +141,13 @@ public sealed class UdpFrameReassembler : IDisposable
 
         if (slot.ReceivedPackets == slot.TotalPackets)
         {
-            // Check if we skipped any frame between _lastCompletedFrameId and slot.FrameId
+            // Check if we skipped any frame between _lastCompletedFrameId and slot.FrameId (wraparound-safe)
             bool isKeyFrame = (slot.Flags & VideoFrameFlags.KeyFrame) != 0;
-            if (_hasCompletedFrame && slot.FrameId > _lastCompletedFrameId + 1 && !isKeyFrame)
+            uint expectedNextId = unchecked(_lastCompletedFrameId + 1);
+            if (_hasCompletedFrame && IsOlder(expectedNextId, slot.FrameId) && !isKeyFrame)
             {
-                TotalFramesDropped += (slot.FrameId - _lastCompletedFrameId - 1);
-                LastDroppedFrameId = slot.FrameId - 1;
+                TotalFramesDropped += unchecked(slot.FrameId - _lastCompletedFrameId - 1);
+                LastDroppedFrameId = unchecked(slot.FrameId - 1);
                 NeedsIdrRequest = true;
             }
 

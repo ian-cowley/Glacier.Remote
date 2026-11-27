@@ -94,7 +94,8 @@ if command -v sudo >/dev/null 2>&1; then
     echo 'KERNEL=="uinput", MODE="0660", GROUP="input"' | sudo tee /etc/udev/rules.d/99-uinput.rules >/dev/null 2>&1 || true
     sudo udevadm control --reload-rules 2>/dev/null || true
     sudo udevadm trigger 2>/dev/null || true
-    sudo chmod 0666 /dev/uinput 2>/dev/null || true
+    sudo chgrp input /dev/uinput 2>/dev/null || true
+    sudo chmod 0660 /dev/uinput 2>/dev/null || true
 
     if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
         sudo firewall-cmd --add-port=47890/udp --add-port=47891/tcp --add-port=47892/udp --permanent >/dev/null 2>&1 || true

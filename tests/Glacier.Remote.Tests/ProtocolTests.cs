@@ -410,4 +410,58 @@ public sealed class ProtocolTests
             if (device != null) device->Release();
         }
     }
+
+    [Fact]
+    public void UdpReassembler_RejectsOversizedPayload_AndHandlesFrameIdWraparound()
+    {
+        using var reassembler = new UdpFrameReassembler(slotCount: 4);
+
+        // 1. Oversized TotalPayloadBytes (e.g. int.MaxValue) must be safely ignored without OOM
+        byte[] malicious = new byte[Unsafe.SizeOf<PacketHeader>() + Unsafe.SizeOf<VideoSliceHeader>() + 16];
+        var hdr = new PacketHeader
+        {
+            Magic = ProtocolConstants.Magic,
+            Type = PacketType.VideoSlice,
+            SequenceNumber = 1,
+            PayloadLength = (ushort)(Unsafe.SizeOf<VideoSliceHeader>() + 16),
+            TimestampTicks = 1
+        };
+        var sliceHdr = new VideoSliceHeader
+        {
+            FrameId = 10,
+            PacketIndex = 0,
+            TotalPackets = 1,
+            TotalPayloadBytes = int.MaxValue,
+            Width = 1920,
+            Height = 1080,
+            Flags = VideoFrameFlags.KeyFrame,
+            Codec = VideoCodecId.SimdXorLz4
+        };
+        MemoryMarshal.Write(malicious.AsSpan(0), in hdr);
+        MemoryMarshal.Write(malicious.AsSpan(Unsafe.SizeOf<PacketHeader>()), in sliceHdr);
+        Assert.Equal(ReassembleStatus.Ignored, reassembler.ProcessDatagram(malicious, out _));
+
+        // 2. FrameId wraparound from uint.MaxValue -> 0 must not falsely mark dropped frames or request IDR
+        var slicer = new UdpVideoSlicer();
+        byte[] payload = new byte[256];
+        Random.Shared.NextBytes(payload);
+
+        Assert.Equal(ReassembleStatus.FrameComplete, DeliverSingleSlice(slicer, reassembler, uint.MaxValue, payload, VideoFrameFlags.KeyFrame));
+        Assert.False(reassembler.NeedsIdrRequest);
+        Assert.Equal(0, reassembler.TotalFramesDropped);
+
+        Assert.Equal(ReassembleStatus.FrameComplete, DeliverSingleSlice(slicer, reassembler, 0u, payload, VideoFrameFlags.XorDelta));
+        Assert.False(reassembler.NeedsIdrRequest);
+        Assert.Equal(0, reassembler.TotalFramesDropped);
+
+        static ReassembleStatus DeliverSingleSlice(UdpVideoSlicer s, UdpFrameReassembler r, uint frameId, byte[] data, VideoFrameFlags flags)
+        {
+            ReassembleStatus status = ReassembleStatus.Ignored;
+            s.SliceFrame(frameId, data, 320, 180, flags, VideoCodecId.SimdXorLz4, frameId, dg =>
+            {
+                status = r.ProcessDatagram(dg.Span, out _);
+            });
+            return status;
+        }
+    }
 }
