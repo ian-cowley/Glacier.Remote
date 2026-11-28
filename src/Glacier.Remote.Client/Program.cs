@@ -48,12 +48,6 @@ internal static class Program
             }
         }
 
-        if (!OperatingSystem.IsWindows())
-        {
-            Console.Error.WriteLine("[Glacier.Remote.Client] Native Win32/D3D11VA viewer runs on Windows. Use Glacier.Remote.App on Linux.");
-            return 1;
-        }
-
         string? psk;
         try
         {
@@ -69,6 +63,12 @@ internal static class Program
         {
             Console.Error.WriteLine(
                 $"[Glacier.Remote.Client] Error: a pre-shared key (PSK) is required. Pass --psk <secret>, --psk-file <path>, or set {RemoteAuthCrypto.PskEnvironmentVariable}.");
+            return 1;
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            Console.Error.WriteLine("[Glacier.Remote.Client] Native Win32/D3D11VA viewer runs on Windows. Use Glacier.Remote.App on Linux.");
             return 1;
         }
 
