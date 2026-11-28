@@ -1,69 +1,77 @@
+<p align="center">
+  <img src="assets/glacier-remote.png" alt="Glacier.Remote" width="128" />
+</p>
+
 # Glacier.Remote
 
 [![CI](https://github.com/ian-cowley/Glacier.Remote/actions/workflows/ci.yml/badge.svg)](https://github.com/ian-cowley/Glacier.Remote/actions/workflows/ci.yml)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet)](https://dotnet.microsoft.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-0EA5E9)](#)
+[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-0EA5E9)](#platform--compatibility)
 
-**Low-latency LAN remote desktop engine** built in C# (.NET 10.0) for direct peer-to-peer control across Windows and Linux machines without cloud accounts or relays.
-
----
-
-## Platform Scope & Capabilities
-
-- **Windows Host & Native Viewer (`Glacier.Remote.Host`, `Glacier.Remote.Client`)**:
-  - `DXGI 1.2 Desktop Duplication` → VRAM `ID3D11VideoProcessorBlt` (BGRA → NV12) → **Windows Media Foundation Hardware H.264 MFT** (NVENC / AMD VCN / Intel QuickSync, falling back to `SimdXorLz4`) → **D3D11VA Hardware Decode** → **`IDXGISwapChain1` (`DXGI_PRESENT_ALLOW_TEARING`)**.
-  - Hardware cursor shape/position streaming, multi-monitor switching, and Win32 clipboard sync.
-- **Linux Host (`Glacier.Remote.Capture.Linux`)** *(Linux runtime only; compile-verified and static-checked on Windows builds)*:
-  - **Wayland**: Pure C# **XDG Desktop Portal (`org.freedesktop.portal.ScreenCast`)** via `Tmds.DBus.Protocol` + in-process `[LibraryImport]` **GStreamer 1.0** (`pipewiresrc` → `openh264enc` H.264 or raw `BGRA` for `SimdXorLz4`), with zero `python3` or `gst-launch-1.0` subprocesses.
-  - **X11**: `[LibraryImport]` **MIT-SHM (`XShmGetImage`)** with owner-only `0600` (`0x180`) shared-memory permissions.
-  - **Input & Clipboard**: Split `/dev/uinput` Virtual Pointer + Keyboard devices (`UInputInjector`) and `wl-copy`/`wl-paste`/`xclip` (`LinuxClipboard`).
-- **Cross-Platform Desktop Manager & Viewer (`Glacier.Remote.App`)**:
-  - Avalonia UI manager for Windows & Linux with encrypted saved PSKs (DPAPI on Windows, `0600` keyfile AES-256-GCM on Linux), LAN discovery (`UDP :47890`), and Windows User Service / Linux `systemd --user` host control.
-  - Built-in `CrossPlatformViewerWindow` decodes **`SimdXorLz4`** streams (use `--codec lz4` on hosts targeting the cross-platform viewer; Windows clients launch `Glacier.Remote.Client` for D3D11VA H.264).
-- **macOS**: Not supported (`HostPlatform.MacOS` is a reserved protocol enum value only).
+`Glacier.Remote` is a peer-to-peer LAN remote desktop engine for .NET 10 across Windows and Linux machines, built without cloud accounts, brokers, or external relay servers.
 
 ---
 
-## Security Architecture
+## Install & Build
 
-- **Mandatory PSK + TLS 1.3**: Control connections (`TCP :47891`) negotiate **TLS 1.3** (`SslStream` with an ephemeral ECDSA P-256 certificate) followed by **cert-SHA256-bound mutual HMAC-SHA256 PSK** challenge-response within a strict **3-second handshake timeout**.
-- **Authenticated UDP Video (`UDP :47892`)**: Video slices use **AES-256-GCM AEAD** (`PacketType.EncryptedVideoSlice`) keyed via **HKDF-SHA256** with `PacketHeader` AAD authentication and a **256-packet post-authentication sliding anti-replay window**.
-
----
-
-## Solution Structure
-
-| Project | Description |
-| :--- | :--- |
-| `src/Glacier.Remote.Protocol` | Wire framing (`PacketHeader`, `VideoSliceHeader`), `TcpControlChannel` (`Socket`/`SslStream`), `RemoteAuthCrypto` / `RemoteSecretStore`, `UdpVideoSlicer` / `UdpFrameReassembler` (with optional AES-256-GCM AEAD), `DoubleBufferedFrameSwap`, LAN discovery beacon, and `Vector256<byte>` SIMD XOR + LZ4 codec. |
-| `src/Glacier.Remote.Capture.Windows` | `TerraFX.Interop.Windows` DXGI Desktop Duplication, GPU `MfH264HardwareEncoder`, hardware cursor capture, and `Win32InputInjector`. |
-| `src/Glacier.Remote.Capture.Linux` | Pure C# `XdgScreenCastPortalClient` (`Tmds.DBus.Protocol`), `NativeGStreamer` (`[LibraryImport]`), `WaylandH264StreamSource`, `WaylandPipeWireCapture`, `X11ShmScreenCapture` (`0600` SHM), `UInputInjector`, and `LinuxClipboard`. |
-| `src/Glacier.Remote.Host` | Cross-platform headless host daemon requiring `--psk`, `--psk-file`, or `GLACIER_REMOTE_PSK`. |
-| `src/Glacier.Remote.Client` | Native Windows `D3D11-Tearing` + `D3D11VA` viewer with multi-monitor toolbar and TLS 1.3 + PSK + AEAD support. |
-| `src/Glacier.Remote.App` | Cross-platform Avalonia UI desktop manager and `SimdXorLz4` viewer. |
-| `tests/Glacier.Remote.Tests` | xUnit test suite covering protocol framing, TLS 1.3 + PSK + 3s timeout, UDP AEAD + replay protection, `RemoteSecretStore`, `DoubleBufferedFrameSwap`, service arg builders, and static/Linux safety checks. |
+```bash
+git clone https://github.com/ian-cowley/Glacier.Remote.git
+cd Glacier.Remote
+dotnet build Glacier.Remote.slnx -c Release
+dotnet test Glacier.Remote.slnx -c Release --filter "FullyQualifiedName!~WindowsGpu_"
+```
 
 ---
 
 ## Quick Start
 
-```powershell
-# Build & test (requires --psk / --psk-file / GLACIER_REMOTE_PSK when running Host or Client)
-dotnet build Glacier.Remote.slnx -c Release
-dotnet test Glacier.Remote.slnx -c Release --filter "FullyQualifiedName!~WindowsGpu_"
+A pre-shared key (PSK) is mandatory on both host and viewer (`--psk`, `--psk-file`, or `GLACIER_REMOTE_PSK`):
 
-# Run Host (example using env var)
+```powershell
+# Start headless host (uses GLACIER_REMOTE_PSK environment variable)
 $env:GLACIER_REMOTE_PSK = "replace-with-strong-local-secret"
 dotnet run --project src/Glacier.Remote.Host -c Release
 
-# Launch the Desktop Manager App (Windows or Linux)
+# Connect native Windows D3D11VA / DXGI viewer (auto-discovers LAN host or pass --host)
+dotnet run --project src/Glacier.Remote.Client -c Release -- --host 127.0.0.1
+
+# Launch cross-platform Avalonia Desktop Manager & SimdXorLz4 viewer (Windows or Linux)
 dotnet run --project src/Glacier.Remote.App -c Release
 ```
 
+*Tip:* When connecting from `Glacier.Remote.App`'s cross-platform viewer (`CrossPlatformViewerWindow`), pass `--codec lz4` on the host. Use `Glacier.Remote.Client` on Windows for hardware D3D11VA H.264 playback.
+
 ---
 
-## Security & License
+## What You Can Do
 
-- See [SECURITY.md](SECURITY.md) for the security model and vulnerability reporting.
-- Licensed under the [MIT License](LICENSE).
+- **Hardware-Accelerated Windows Pipeline (`Glacier.Remote.Host`, `Glacier.Remote.Client`):** Capture desktops via DXGI 1.2 Desktop Duplication, encode via GPU H.264 MFT (NVENC, AMD VCN, QuickSync) or `SimdXorLz4` fallback, and present frames with `D3D11VA` + `IDXGISwapChain1` tearing support, hardware cursor streaming, multi-monitor switching, and Win32 clipboard sync.
+- **Native Linux Capture & Input (`Glacier.Remote.Capture.Linux`):** Capture Wayland desktops through pure C# `org.freedesktop.portal.ScreenCast` D-Bus calls (`Tmds.DBus.Protocol`) and in-process GStreamer 1.0 (`pipewiresrc` -> `openh264enc` or raw `BGRA`), fall back to `0600` X11 MIT-SHM (`XShmGetImage`), inject events via split `/dev/uinput` virtual pointer/keyboard devices, and sync clipboards via `wl-copy` / `xclip`.
+- **Desktop Manager App (`Glacier.Remote.App`):** Manage saved machines, encrypt stored PSKs (DPAPI on Windows, `0600` AES-256-GCM keyfiles on Linux), discover LAN hosts over UDP `:47890`, and start/stop Windows User Services or Linux `systemd --user` daemons.
+- **Authenticated Encrypted Transport:** Secure control channels (`TCP :47891`) with TLS 1.3 + certificate-bound HMAC-SHA256 PSK auth (`3s` timeout) and authenticate every video UDP slice (`UDP :47892`) with AES-256-GCM AEAD and a 256-packet sliding anti-replay window.
+
+---
+
+## Platform & Compatibility
+
+- **Windows Hosts & Viewers:** Windows 8+ (`net10.0-windows` / DXGI 1.2, Media Foundation H.264, D3D11VA, `Win32InputInjector`, DPAPI secret storage).
+- **Linux Hosts & Manager:** Ubuntu / Wayland (`libgst-1.0`, `pipewiresrc`, `openh264enc`, `/dev/uinput`) or X11 MIT-SHM; Avalonia manager + `SimdXorLz4` viewer (`Glacier.Remote.App`).
+- **macOS:** Not supported (`HostPlatform.MacOS` exists only as a reserved protocol enum value).
+
+---
+
+## Documentation
+
+- [User Manual](docs/manual.md) — Complete CLI flags for `Host` and `Client`, `Glacier.Remote.App` usage, Linux setup notes, and service integration
+- [Architecture](docs/architecture.md) — Control/video wire protocol, TLS 1.3 + PSK + AES-256-GCM AEAD security model, codecs, and capture backends
+- [Security Policy](SECURITY.md) — Cryptographic guarantees and vulnerability reporting
+- [Accessibility](ACCESSIBILITY.md) — Accessibility statement and keyboard/UI notes
+
+---
+
+## License & Credits
+
+Licensed under the [MIT License](LICENSE). See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
+
+Developed by Ian Cowley, Antigravity (Google DeepMind) and Claude.
