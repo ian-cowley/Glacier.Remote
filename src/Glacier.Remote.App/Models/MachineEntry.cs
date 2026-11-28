@@ -1,6 +1,9 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text.Json.Serialization;
+using Glacier.Remote.Protocol.Security;
 using Glacier.Remote.Protocol.Wire;
 
 namespace Glacier.Remote.App.Models;
@@ -55,6 +58,37 @@ public sealed class MachineEntry : INotifyPropertyChanged
     {
         get => _notes;
         set { if (_notes != value) { _notes = value; OnPropertyChanged(); } }
+    }
+
+    public string EncryptedPsk { get; set; } = "";
+
+    [JsonIgnore]
+    public string Psk
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(EncryptedPsk)) return "";
+            try
+            {
+                return RemoteSecretStore.Decrypt(EncryptedPsk);
+            }
+            catch (Exception ex) when (ex is CryptographicException or FormatException)
+            {
+                Trace.WriteLine($"[MachineEntry] Unable to decrypt PSK for '{Name}': {ex.Message}");
+                return "";
+            }
+        }
+        set
+        {
+            string encrypted = string.IsNullOrWhiteSpace(value)
+                ? ""
+                : RemoteSecretStore.Encrypt(value.Trim());
+            if (!string.Equals(EncryptedPsk, encrypted, StringComparison.Ordinal))
+            {
+                EncryptedPsk = encrypted;
+                OnPropertyChanged();
+            }
+        }
     }
 
     [JsonIgnore]

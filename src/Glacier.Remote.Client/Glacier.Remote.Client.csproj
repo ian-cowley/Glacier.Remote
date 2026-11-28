@@ -5,13 +5,14 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <ApplicationIcon>..\..\assets\glacier-remote.ico</ApplicationIcon>
     <Description>Glacier.Remote low-latency Win32 LAN remote desktop viewer.</Description>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="TerraFX.Interop.Windows" Version="10.0.26100.2" />
+    <PackageReference Include="TerraFX.Interop.Windows" />
     <ProjectReference Include="..\Glacier.Remote.Protocol\Glacier.Remote.Protocol.csproj" />
     <ProjectReference Include="..\Glacier.Remote.Capture.Windows\Glacier.Remote.Capture.Windows.csproj" />
   </ItemGroup>

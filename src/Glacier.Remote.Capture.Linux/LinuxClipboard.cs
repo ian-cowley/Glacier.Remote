@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text;
@@ -18,15 +19,15 @@ public sealed class LinuxClipboard : IClipboardProvider
 
     public LinuxClipboard()
     {
-        string uid = GetCurrentUid();
+        uint uid = NativeGStreamer.GetUid();
         _runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") ?? $"/run/user/{uid}";
         _waylandDisplay = Environment.GetEnvironmentVariable("WAYLAND_DISPLAY") ?? "wayland-0";
     }
 
     public string? TryReadTextIfChanged()
     {
-        string? text = RunReadTool("wl-paste", "--no-newline --type text/plain")
-                       ?? RunReadTool("xclip", "-o -selection clipboard");
+        string? text = RunReadTool("wl-paste", "--no-newline", "--type", "text/plain")
+                       ?? RunReadTool("xclip", "-o", "-selection", "clipboard");
 
         if (string.IsNullOrEmpty(text)) return null;
         if (string.Equals(text, _lastSeen, StringComparison.Ordinal)) return null;
@@ -39,22 +40,23 @@ public sealed class LinuxClipboard : IClipboardProvider
     {
         _lastSeen = text;
 
-        if (!RunWriteTool("wl-copy", "--type text/plain", text))
+        if (!RunWriteTool("wl-copy", text, "--type", "text/plain"))
         {
-            RunWriteTool("xclip", "-i -selection clipboard", text);
+            RunWriteTool("xclip", text, "-i", "-selection", "clipboard");
         }
     }
 
-    private string? RunReadTool(string exe, string args)
+    private string? RunReadTool(string exe, params string[] args)
     {
         try
         {
-            var psi = new ProcessStartInfo(exe, args)
+            var psi = new ProcessStartInfo(exe)
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false
             };
+            foreach (string arg in args) psi.ArgumentList.Add(arg);
             psi.Environment["XDG_RUNTIME_DIR"] = _runtimeDir;
             psi.Environment["WAYLAND_DISPLAY"] = _waylandDisplay;
 
@@ -65,53 +67,62 @@ public sealed class LinuxClipboard : IClipboardProvider
             if (!p.WaitForExit(1000) || p.ExitCode != 0) return null;
             return output;
         }
-        catch
+        catch (Win32Exception ex)
         {
+            Trace.WriteLine($"[LinuxClipboard] Clipboard helper '{exe}' unavailable: {ex.Message}");
+            return null;
+        }
+        catch (IOException ex)
+        {
+            Trace.WriteLine($"[LinuxClipboard] Clipboard read I/O error ({exe}): {ex.Message}");
+            return null;
+        }
+        catch (InvalidOperationException ex)
+        {
+            Trace.WriteLine($"[LinuxClipboard] Clipboard read error ({exe}): {ex.Message}");
             return null;
         }
     }
 
-    private bool RunWriteTool(string exe, string args, string text)
+    private bool RunWriteTool(string exe, string text, params string[] args)
     {
         try
         {
-            var psi = new ProcessStartInfo(exe, args)
+            var psi = new ProcessStartInfo(exe)
             {
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false
             };
+            foreach (string arg in args) psi.ArgumentList.Add(arg);
             psi.Environment["XDG_RUNTIME_DIR"] = _runtimeDir;
             psi.Environment["WAYLAND_DISPLAY"] = _waylandDisplay;
 
             // Note: wl-copy forks a background clipboard owner; do NOT wait indefinitely on stdout/stderr.
-            var p = Process.Start(psi);
+            using var p = Process.Start(psi);
             if (p is null) return false;
 
             byte[] utf8 = Encoding.UTF8.GetBytes(text);
             p.StandardInput.BaseStream.Write(utf8, 0, utf8.Length);
             p.StandardInput.Close();
             p.WaitForExit(500);
-            p.Dispose();
             return true;
         }
-        catch
+        catch (Win32Exception ex)
         {
+            Trace.WriteLine($"[LinuxClipboard] Clipboard helper '{exe}' unavailable: {ex.Message}");
             return false;
         }
-    }
-
-    private static string GetCurrentUid()
-    {
-        try
+        catch (IOException ex)
         {
-            var psi = new ProcessStartInfo("id", "-u") { RedirectStandardOutput = true, UseShellExecute = false };
-            using var p = Process.Start(psi);
-            string? s = p?.StandardOutput.ReadToEnd().Trim();
-            if (!string.IsNullOrEmpty(s)) return s;
+            Trace.WriteLine($"[LinuxClipboard] Clipboard write I/O error ({exe}): {ex.Message}");
+            return false;
         }
-        catch { }
-        return "1000";
+        catch (InvalidOperationException ex)
+        {
+            Trace.WriteLine($"[LinuxClipboard] Clipboard write error ({exe}): {ex.Message}");
+            return false;
+        }
     }
 }

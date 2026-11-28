@@ -31,6 +31,9 @@ public enum PacketType : byte
     None = 0,
     HandshakeRequest = 1,
     HandshakeResponse = 2,
+    AuthChallenge = 3,
+    AuthProof = 4,
+    AuthResult = 5,
 
     VideoSlice = 10,
     RequestIdr = 11,
@@ -39,6 +42,7 @@ public enum PacketType : byte
     SwitchMonitor = 14,
     MonitorSwitched = 15,
     ClipboardText = 16,
+    EncryptedVideoSlice = 17,
 
     MouseMove = 20,
     MouseButton = 21,
@@ -61,6 +65,7 @@ public enum HostPlatform : byte
     Unknown = 0,
     Windows = 1,
     Linux = 2,
+    /// <summary>Reserved protocol value; macOS host/client is not implemented.</summary>
     MacOS = 3,
 }
 
@@ -94,6 +99,28 @@ public struct PacketHeader
     public ushort PayloadLength;
     public uint SequenceNumber;
     public long TimestampTicks;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public unsafe struct AuthChallengePayload
+{
+    public ushort Version;
+    public ushort Flags;
+    public fixed byte ServerNonce[32];
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public unsafe struct AuthProofPayload
+{
+    public fixed byte ClientNonce[32];
+    public fixed byte ClientHmac[32];
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public unsafe struct AuthResultPayload
+{
+    public byte Accepted;
+    public fixed byte ServerHmac[32];
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]

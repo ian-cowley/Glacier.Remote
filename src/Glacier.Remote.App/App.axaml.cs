@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -66,9 +67,10 @@ public sealed partial class App : Application
 
             desktop.Exit += (_, _) => _trayIcon?.Dispose();
         }
-        catch
+        catch (Exception ex)
         {
             // Tray icons are optional on minimal Linux desktop environments.
+            Trace.WriteLine($"[App] Tray icon initialization skipped: {ex.Message}");
         }
     }
 }

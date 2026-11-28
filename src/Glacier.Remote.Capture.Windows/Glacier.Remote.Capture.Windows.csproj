@@ -4,11 +4,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Description>Windows DXGI Desktop Duplication (D3D11) capture and Win32 SendInput injector using TerraFX.Interop.Windows.</Description>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="TerraFX.Interop.Windows" Version="10.0.26100.2" />
+    <PackageReference Include="TerraFX.Interop.Windows" />
     <ProjectReference Include="..\Glacier.Remote.Protocol\Glacier.Remote.Protocol.csproj" />
   </ItemGroup>
 </Project>

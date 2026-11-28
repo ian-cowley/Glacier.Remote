@@ -25,14 +25,12 @@ public sealed partial class MachineDialog : Window
         HostBox.Text = entry.Host;
         PortBox.Text = entry.Port.ToString();
         ViewOnlyCheck.IsChecked = entry.ViewOnly;
+        PskBox.Text = entry.Psk;
         NotesBox.Text = entry.Notes;
 
-        PlatformBox.SelectedIndex = entry.Platform switch
-        {
-            "Windows" => 1,
-            "macOS" => 2,
-            _ => 0
-        };
+        PlatformBox.SelectedIndex = string.Equals(entry.Platform, "Windows", StringComparison.OrdinalIgnoreCase)
+            ? 1
+            : 0;
     }
 
     private void OnCancelClick(object? sender, RoutedEventArgs e) => Close(null);
@@ -57,13 +55,9 @@ public sealed partial class MachineDialog : Window
         _target.Name = name;
         _target.Host = host;
         _target.Port = port;
-        _target.Platform = PlatformBox.SelectedIndex switch
-        {
-            1 => "Windows",
-            2 => "macOS",
-            _ => "Linux"
-        };
+        _target.Platform = PlatformBox.SelectedIndex == 1 ? "Windows" : "Linux";
         _target.ViewOnly = ViewOnlyCheck.IsChecked == true;
+        _target.Psk = (PskBox.Text ?? "").Trim();
         _target.Notes = (NotesBox.Text ?? "").Trim();
 
         Close(_target);

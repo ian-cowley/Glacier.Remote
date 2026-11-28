@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -10,23 +12,25 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using Glacier.Remote.App.Models;
 using Glacier.Remote.Protocol.Codecs;
+using Glacier.Remote.Protocol.Security;
 using Glacier.Remote.Protocol.Transport;
 using Glacier.Remote.Protocol.Wire;
 
 namespace Glacier.Remote.App.Views;
 
 /// <summary>
-/// Cross-platform Avalonia remote desktop viewer (used on Linux clients; Windows clients launch the D3D11VA/Tearing native viewer).
+/// Cross-platform Avalonia remote desktop viewer (used on Linux clients for SimdXorLz4;
+/// Windows clients launch the native D3D11VA/Tearing H.264 viewer).
 /// </summary>
 public sealed partial class CrossPlatformViewerWindow : Window
 {
     private readonly MachineEntry _machine;
     private readonly CancellationTokenSource _cts = new();
+    private readonly DoubleBufferedFrameSwap _frameSwap = new();
     private TcpControlChannel? _control;
     private WriteableBitmap? _bitmap;
-    private int _videoWidth;
-    private int _videoHeight;
     private double _latestRttMs;
+    private volatile bool _closed;
 
     public CrossPlatformViewerWindow() : this(new MachineEntry())
     {
@@ -38,8 +42,14 @@ public sealed partial class CrossPlatformViewerWindow : Window
         _machine = machine;
         Title = $"Glacier.Remote — {machine.Name} ({machine.EndpointText})";
 
-        Opened += (_, _) => _ = Task.Run(() => RunSessionAsync(_cts.Token));
-        Closed += (_, _) => _cts.Cancel();
+        Opened += (_, _) => _ = ObserveAsync(Task.Run(() => RunSessionAsync(_cts.Token)), "RunSession");
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _cts.Cancel();
+            _bitmap?.Dispose();
+            _bitmap = null;
+        };
         KeyDown += OnViewerKeyDown;
         KeyUp += OnViewerKeyUp;
     }
@@ -48,6 +58,16 @@ public sealed partial class CrossPlatformViewerWindow : Window
     {
         try
         {
+            string? psk = !string.IsNullOrWhiteSpace(_machine.Psk)
+                ? _machine.Psk.Trim()
+                : Environment.GetEnvironmentVariable(RemoteAuthCrypto.PskEnvironmentVariable);
+
+            if (string.IsNullOrWhiteSpace(psk))
+            {
+                ShowOverlay("Disconnected: Pre-shared key (PSK) is required for this machine.");
+                return;
+            }
+
             IPAddress targetIp;
             if (!IPAddress.TryParse(_machine.Host, out targetIp!))
             {
@@ -61,32 +81,82 @@ public sealed partial class CrossPlatformViewerWindow : Window
             ushort localUdpPort = (ushort)((IPEndPoint)udpSocket.LocalEndPoint!).Port;
 
             var tcpSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            await tcpSocket.ConnectAsync(new IPEndPoint(targetIp, _machine.Port), ct);
-            await using var control = new TcpControlChannel(tcpSocket);
+            TcpControlChannel? control = null;
+            RemoteSessionKeys? sessionKeys = null;
+            HandshakeResponsePayload hs;
+
+            try
+            {
+                using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                handshakeCts.CancelAfter(RemoteAuthCrypto.DefaultHandshakeTimeout);
+                using var abortReg = handshakeCts.Token.Register(static s =>
+                {
+                    try { ((Socket)s!).Dispose(); }
+                    catch (ObjectDisposedException) { }
+                }, tcpSocket);
+
+                await tcpSocket.ConnectAsync(new IPEndPoint(targetIp, _machine.Port), handshakeCts.Token);
+                (SslStream sslStream, byte[] serverCertSha256) = await RemoteAuthCrypto.AuthenticateClientTlsAsync(
+                    tcpSocket,
+                    handshakeCts.Token);
+
+                control = new TcpControlChannel(sslStream, tcpSocket);
+                sessionKeys = await RemoteAuthCrypto.PerformClientAuthAsync(
+                    control,
+                    serverCertSha256,
+                    psk,
+                    handshakeCts.Token);
+
+                await control.SendAsync(PacketType.HandshakeRequest, new HandshakeRequestPayload
+                {
+                    Version = ProtocolConstants.Version,
+                    ClientUdpPort = localUdpPort,
+                    PreferredCodec = VideoCodecId.SimdXorLz4,
+                    Flags = 0,
+                    MaxDatagramBytes = ProtocolConstants.MaxUdpDatagramBytes
+                }, cancellationToken: handshakeCts.Token);
+
+                (_, hs) = await control.ReceiveExactAsync<HandshakeResponsePayload>(
+                    PacketType.HandshakeResponse,
+                    handshakeCts.Token);
+            }
+            catch
+            {
+                sessionKeys?.Dispose();
+                if (control is not null) await control.DisposeAsync();
+                else tcpSocket.Dispose();
+                throw;
+            }
+
+            await using var _controlScope = control;
+            using var _keysScope = sessionKeys;
             _control = control;
 
-            await control.SendAsync(PacketType.HandshakeRequest, new HandshakeRequestPayload
+            if (hs.Codec != VideoCodecId.SimdXorLz4)
             {
-                Version = ProtocolConstants.Version,
-                ClientUdpPort = localUdpPort,
-                PreferredCodec = VideoCodecId.SimdXorLz4,
-                Flags = 0,
-                MaxDatagramBytes = ProtocolConstants.MaxUdpDatagramBytes
-            }, cancellationToken: ct);
+                ShowOverlay($"Unsupported codec '{hs.Codec}': this cross-platform viewer supports SimdXorLz4 only (restart Host with --codec lz4).");
+                return;
+            }
 
-            var (_, hs) = await control.ReceiveExactAsync<HandshakeResponsePayload>(PacketType.HandshakeResponse, ct);
-            _videoWidth = hs.Width;
-            _videoHeight = hs.Height;
+            // Authenticated outbound UDP punch for stateful firewalls
+            byte[] punch = new byte[ProtocolConstants.PacketHeaderSize + RemoteAuthCrypto.HmacSize];
+            int punchLen = RemoteAuthCrypto.WriteAuthenticatedUdpPunch(
+                punch,
+                sessionKeys.AesKey,
+                sessionKeys.NonceSalt,
+                Stopwatch.GetTimestamp());
+            udpSocket.SendTo(punch, 0, punchLen, SocketFlags.None, new IPEndPoint(targetIp, hs.HostUdpPort));
 
-            // Outbound UDP punch for stateful firewalls
-            byte[] punch = new byte[ProtocolConstants.PacketHeaderSize];
-            PacketCodec.WriteRawPacket(punch, PacketType.Ping, 0, Stopwatch.GetTimestamp(), ReadOnlySpan<byte>.Empty);
-            udpSocket.SendTo(punch, SocketFlags.None, new IPEndPoint(targetIp, hs.HostUdpPort));
+            int currentW = hs.Width;
+            int currentH = hs.Height;
+            _frameSwap.Resize(currentW * currentH * 4);
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
+                if (_closed) return;
+                _bitmap?.Dispose();
                 _bitmap = new WriteableBitmap(
-                    new PixelSize(hs.Width, hs.Height),
+                    new PixelSize(currentW, currentH),
                     new Vector(96, 96),
                     PixelFormat.Bgra8888,
                     AlphaFormat.Opaque);
@@ -105,9 +175,33 @@ public sealed partial class CrossPlatformViewerWindow : Window
                             double rtt = (Stopwatch.GetTimestamp() - pong.ClientTimestampTicks) * 1000.0 / Stopwatch.Frequency;
                             Volatile.Write(ref _latestRttMs, rtt);
                         }
+                        else if (hdr.Type == PacketType.MonitorSwitched && PacketCodec.TryReadPayload<MonitorSwitchedPayload>(payload, out var sw))
+                        {
+                            if (sw.Width > 0 && sw.Height > 0)
+                            {
+                                _frameSwap.Resize(sw.Width * sw.Height * 4);
+                                Dispatcher.UIThread.Post(() =>
+                                {
+                                    if (_closed) return;
+                                    _bitmap?.Dispose();
+                                    _bitmap = new WriteableBitmap(
+                                        new PixelSize(sw.Width, sw.Height),
+                                        new Vector(96, 96),
+                                        PixelFormat.Bgra8888,
+                                        AlphaFormat.Opaque);
+                                    FrameImage.Source = _bitmap;
+                                });
+                            }
+                        }
                     }, ct);
                 }
-                catch { }
+                catch (OperationCanceledException) { }
+                catch (ObjectDisposedException) { }
+                catch (Exception ex)
+                {
+                    Trace.WriteLine($"[CrossPlatformViewer] Control read loop ended: {ex.Message}");
+                    ShowOverlay($"Control connection lost: {ex.Message}");
+                }
             }, ct);
 
             var pingLoop = Task.Run(async () =>
@@ -119,14 +213,24 @@ public sealed partial class CrossPlatformViewerWindow : Window
                         await control.SendAsync(PacketType.Ping, new PingPayload { ClientTimestampTicks = Stopwatch.GetTimestamp() }, cancellationToken: ct);
                         await Task.Delay(1000, ct);
                     }
-                    catch { break; }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        Trace.WriteLine($"[CrossPlatformViewer] Ping loop stopped: {ex.Message}");
+                        break;
+                    }
                 }
             }, ct);
 
             using var reassembler = new UdpFrameReassembler(slotCount: 4);
+            reassembler.ConfigureAead(sessionKeys.AesKey, sessionKeys.NonceSalt);
+
             using var decoder = new SimdXorLz4Decoder();
             byte[] dgBuf = new byte[2048];
-            byte[] frameBuf = new byte[hs.Width * hs.Height * 4];
+            byte[] decodeBuf = new byte[currentW * currentH * 4];
             EndPoint remoteEp = new IPEndPoint(IPAddress.Any, 0);
             udpSocket.ReceiveTimeout = 500;
 
@@ -139,19 +243,45 @@ public sealed partial class CrossPlatformViewerWindow : Window
             while (!ct.IsCancellationRequested)
             {
                 int n;
-                try { n = udpSocket.ReceiveFrom(dgBuf, ref remoteEp); }
-                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut) { continue; }
-                catch { break; }
+                try
+                {
+                    n = udpSocket.ReceiveFrom(dgBuf, ref remoteEp);
+                }
+                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
+                {
+                    continue;
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+                catch (SocketException ex)
+                {
+                    if (!ct.IsCancellationRequested)
+                    {
+                        Trace.WriteLine($"[CrossPlatformViewer] UDP receive stopped: {ex.Message}");
+                    }
+                    break;
+                }
 
                 bytesInWin += n;
                 var st = reassembler.ProcessDatagram(dgBuf.AsSpan(0, n), out var frame);
                 if (st == ReassembleStatus.FrameComplete)
                 {
                     lastFrameId = frame.FrameId;
-                    if (decoder.Decode(frame.Payload, frame.Flags, frame.Width, frame.Height, frameBuf))
+                    int needed = frame.Width * frame.Height * 4;
+                    if (decodeBuf.Length < needed)
+                    {
+                        decodeBuf = new byte[needed];
+                    }
+
+                    if (decoder.Decode(frame.Payload, frame.Flags, frame.Width, frame.Height, decodeBuf.AsSpan(0, needed)))
                     {
                         framesInWin++;
-                        BlitToBitmap(frameBuf);
+                        if (_frameSwap.PublishFrame(decodeBuf.AsSpan(0, needed)))
+                        {
+                            Dispatcher.UIThread.Post(BlitPendingFrame, DispatcherPriority.Render);
+                        }
                     }
                 }
 
@@ -162,11 +292,11 @@ public sealed partial class CrossPlatformViewerWindow : Window
                     if (now - lastIdrTicks >= Stopwatch.Frequency * 4 / 10)
                     {
                         lastIdrTicks = now;
-                        _ = control.SendAsync(PacketType.RequestIdr, new RequestIdrPayload
+                        SendControlFireAndForget(control.SendAsync(PacketType.RequestIdr, new RequestIdrPayload
                         {
                             LastCompleteFrameId = lastFrameId,
                             DroppedFrameId = reassembler.LastDroppedFrameId
-                        }, cancellationToken: ct);
+                        }, cancellationToken: ct));
                     }
                 }
 
@@ -177,8 +307,8 @@ public sealed partial class CrossPlatformViewerWindow : Window
                     double fps = framesInWin / sec;
                     double mbps = (bytesInWin * 8.0) / (sec * 1_000_000.0);
                     double rtt = Volatile.Read(ref _latestRttMs);
-                    string title = $"Glacier.Remote [Linux | LZ4+XOR] — {_machine.Name} ({hs.Width}x{hs.Height}) | {fps:F1} FPS | {rtt:F2} ms RTT | {mbps:F2} Mbps | Drops: {reassembler.TotalFramesDropped}";
-                    Dispatcher.UIThread.Post(() => Title = title);
+                    string title = $"Glacier.Remote [Linux | LZ4+XOR | TLS+AEAD] — {_machine.Name} ({hs.Width}x{hs.Height}) | {fps:F1} FPS | {rtt:F2} ms RTT | {mbps:F2} Mbps | Drops: {reassembler.TotalFramesDropped}";
+                    Dispatcher.UIThread.Post(() => { if (!_closed) Title = title; });
                     statsStart = Stopwatch.GetTimestamp();
                     framesInWin = 0;
                     bytesInWin = 0;
@@ -187,13 +317,12 @@ public sealed partial class CrossPlatformViewerWindow : Window
 
             await Task.WhenAll(ctrlRead, pingLoop);
         }
+        catch (OperationCanceledException) when (_closed)
+        {
+        }
         catch (Exception ex)
         {
-            Dispatcher.UIThread.Post(() =>
-            {
-                StatusOverlay.Text = $"Disconnected: {ex.Message}";
-                StatusOverlay.IsVisible = true;
-            });
+            ShowOverlay($"Disconnected: {ex.Message}");
         }
         finally
         {
@@ -201,18 +330,57 @@ public sealed partial class CrossPlatformViewerWindow : Window
         }
     }
 
-    private void BlitToBitmap(byte[] bgra)
+    private void BlitPendingFrame()
     {
+        if (_closed) return;
         var bmp = _bitmap;
         if (bmp is null) return;
 
-        Dispatcher.UIThread.Post(() =>
+        _frameSwap.ConsumeLatest(front =>
         {
             using var fb = bmp.Lock();
-            int len = Math.Min(bgra.Length, fb.RowBytes * fb.Size.Height);
-            Marshal.Copy(bgra, 0, fb.Address, len);
+            int len = Math.Min(front.Length, fb.RowBytes * fb.Size.Height);
+            unsafe
+            {
+                fixed (byte* src = front)
+                {
+                    Buffer.MemoryCopy(src, (void*)fb.Address, fb.RowBytes * fb.Size.Height, len);
+                }
+            }
             FrameImage.InvalidateVisual();
-        }, DispatcherPriority.Render);
+        });
+    }
+
+    private void ShowOverlay(string message)
+    {
+        if (_closed) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_closed) return;
+            StatusOverlay.Text = message;
+            StatusOverlay.IsVisible = true;
+        });
+    }
+
+    private static async Task ObserveAsync(Task task, string context)
+    {
+        try
+        {
+            await task;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[CrossPlatformViewer] Unhandled error in {context}: {ex}");
+        }
+    }
+
+    private static void SendControlFireAndForget(ValueTask sendTask)
+    {
+        if (sendTask.IsCompletedSuccessfully) return;
+        _ = ObserveAsync(sendTask.AsTask(), "ControlSend");
     }
 
     private (ushort X, ushort Y) NormalizePointer(PointerEventArgs e)
@@ -229,7 +397,7 @@ public sealed partial class CrossPlatformViewerWindow : Window
     {
         if (_machine.ViewOnly || _control is null) return;
         var (nx, ny) = NormalizePointer(e);
-        _ = _control.SendAsync(PacketType.MouseMove, new MouseMovePayload { NormalizedX = nx, NormalizedY = ny });
+        SendControlFireAndForget(_control.SendAsync(PacketType.MouseMove, new MouseMovePayload { NormalizedX = nx, NormalizedY = ny }));
     }
 
     private void OnPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -243,13 +411,13 @@ public sealed partial class CrossPlatformViewerWindow : Window
             : null;
         if (btn is not null)
         {
-            _ = _control.SendAsync(PacketType.MouseButton, new MouseButtonPayload
+            SendControlFireAndForget(_control.SendAsync(PacketType.MouseButton, new MouseButtonPayload
             {
                 Button = btn.Value,
                 IsDown = 1,
                 NormalizedX = nx,
                 NormalizedY = ny
-            });
+            }));
         }
     }
 
@@ -266,24 +434,24 @@ public sealed partial class CrossPlatformViewerWindow : Window
         };
         if (btn is not null)
         {
-            _ = _control.SendAsync(PacketType.MouseButton, new MouseButtonPayload
+            SendControlFireAndForget(_control.SendAsync(PacketType.MouseButton, new MouseButtonPayload
             {
                 Button = btn.Value,
                 IsDown = 0,
                 NormalizedX = nx,
                 NormalizedY = ny
-            });
+            }));
         }
     }
 
     private void OnPointerWheelChanged(object? sender, PointerWheelEventArgs e)
     {
         if (_machine.ViewOnly || _control is null) return;
-        _ = _control.SendAsync(PacketType.MouseWheel, new MouseWheelPayload
+        SendControlFireAndForget(_control.SendAsync(PacketType.MouseWheel, new MouseWheelPayload
         {
             DeltaX = (short)(e.Delta.X * 120),
             DeltaY = (short)(e.Delta.Y * 120)
-        });
+        }));
     }
 
     private void OnViewerKeyDown(object? sender, KeyEventArgs e) => SendKey(e.Key, isDown: true);
@@ -294,12 +462,12 @@ public sealed partial class CrossPlatformViewerWindow : Window
         if (_machine.ViewOnly || _control is null) return;
         var (scan, ext) = MapAvaloniaKeyToScanCode(key);
         if (scan == 0) return;
-        _ = _control.SendAsync(PacketType.KeyEvent, new KeyEventPayload
+        SendControlFireAndForget(_control.SendAsync(PacketType.KeyEvent, new KeyEventPayload
         {
             ScanCode = scan,
             IsDown = isDown ? (byte)1 : (byte)0,
             IsExtended = ext ? (byte)1 : (byte)0
-        });
+        }));
     }
 
     private static (ushort ScanCode, bool Extended) MapAvaloniaKeyToScanCode(Key key) => key switch

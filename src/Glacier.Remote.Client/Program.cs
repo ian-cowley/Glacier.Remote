@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
 using Glacier.Remote.Capture.Windows;
 using Glacier.Remote.Protocol.Codecs;
 using Glacier.Remote.Protocol.Discovery;
+using Glacier.Remote.Protocol.Security;
 using Glacier.Remote.Protocol.Transport;
 using Glacier.Remote.Protocol.Wire;
 
@@ -18,6 +20,8 @@ internal static class Program
         string? hostArg = null;
         int controlPort = ProtocolConstants.DefaultControlPort;
         bool viewOnly = false;
+        string? pskArg = null;
+        string? pskFileArg = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -28,6 +32,12 @@ internal static class Program
                     break;
                 case "--port" when i + 1 < args.Length:
                     controlPort = int.Parse(args[++i]);
+                    break;
+                case "--psk" when i + 1 < args.Length:
+                    pskArg = args[++i];
+                    break;
+                case "--psk-file" when i + 1 < args.Length:
+                    pskFileArg = args[++i];
                     break;
                 case "--view-only":
                     viewOnly = true;
@@ -40,7 +50,25 @@ internal static class Program
 
         if (!OperatingSystem.IsWindows())
         {
-            Console.Error.WriteLine("[Glacier.Remote.Client] Milestone 1 Win32 viewer runs on Windows.");
+            Console.Error.WriteLine("[Glacier.Remote.Client] Native Win32/D3D11VA viewer runs on Windows. Use Glacier.Remote.App on Linux.");
+            return 1;
+        }
+
+        string? psk;
+        try
+        {
+            psk = RemoteAuthCrypto.ResolvePsk(pskArg, pskFileArg);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[Glacier.Remote.Client] Failed to load PSK: {ex.Message}");
+            return 1;
+        }
+
+        if (string.IsNullOrWhiteSpace(psk))
+        {
+            Console.Error.WriteLine(
+                $"[Glacier.Remote.Client] Error: a pre-shared key (PSK) is required. Pass --psk <secret>, --psk-file <path>, or set {RemoteAuthCrypto.PskEnvironmentVariable}.");
             return 1;
         }
 
@@ -77,35 +105,74 @@ internal static class Program
         udpSocket.Bind(new IPEndPoint(IPAddress.Any, 0));
         ushort localUdpPort = (ushort)((IPEndPoint)udpSocket.LocalEndPoint!).Port;
 
-        Console.WriteLine($"[Client] Connecting TCP control to {targetIp}:{controlPort} (local UDP :{localUdpPort})...");
+        Console.WriteLine($"[Client] Connecting TLS 1.3 + PSK control to {targetIp}:{controlPort} (local UDP :{localUdpPort})...");
         var tcpSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        await tcpSocket.ConnectAsync(new IPEndPoint(targetIp, controlPort), cts.Token).ConfigureAwait(false);
 
-        await using var control = new TcpControlChannel(tcpSocket);
+        TcpControlChannel? control = null;
+        RemoteSessionKeys? sessionKeys = null;
+        HandshakeResponsePayload handshake;
 
-        // Send handshake (prefer zero-copy GPU H.264; host falls back cleanly to SIMD XOR+LZ4 if unavailable)
-        await control.SendAsync(PacketType.HandshakeRequest, new HandshakeRequestPayload
+        try
         {
-            Version = ProtocolConstants.Version,
-            ClientUdpPort = localUdpPort,
-            PreferredCodec = VideoCodecId.H264,
-            Flags = 0,
-            MaxDatagramBytes = ProtocolConstants.MaxUdpDatagramBytes
-        }, cancellationToken: cts.Token).ConfigureAwait(false);
+            using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+            handshakeCts.CancelAfter(RemoteAuthCrypto.DefaultHandshakeTimeout);
+            using var abortReg = handshakeCts.Token.Register(static s =>
+            {
+                try { ((Socket)s!).Dispose(); }
+                catch (ObjectDisposedException) { }
+            }, tcpSocket);
 
-        var (_, handshake) = await control.ReceiveExactAsync<HandshakeResponsePayload>(
-            PacketType.HandshakeResponse,
-            cts.Token).ConfigureAwait(false);
+            await tcpSocket.ConnectAsync(new IPEndPoint(targetIp, controlPort), handshakeCts.Token).ConfigureAwait(false);
 
-        // Send a tiny outbound UDP punch packet to the host's UDP video port so Windows Firewall's
-        // stateful UDP conntrack automatically allows inbound video slices from the LAN host.
+            (SslStream sslStream, byte[] serverCertSha256) = await RemoteAuthCrypto.AuthenticateClientTlsAsync(
+                tcpSocket,
+                handshakeCts.Token).ConfigureAwait(false);
+
+            control = new TcpControlChannel(sslStream, tcpSocket);
+
+            sessionKeys = await RemoteAuthCrypto.PerformClientAuthAsync(
+                control,
+                serverCertSha256,
+                psk,
+                handshakeCts.Token).ConfigureAwait(false);
+
+            await control.SendAsync(PacketType.HandshakeRequest, new HandshakeRequestPayload
+            {
+                Version = ProtocolConstants.Version,
+                ClientUdpPort = localUdpPort,
+                PreferredCodec = VideoCodecId.H264,
+                Flags = 0,
+                MaxDatagramBytes = ProtocolConstants.MaxUdpDatagramBytes
+            }, cancellationToken: handshakeCts.Token).ConfigureAwait(false);
+
+            (_, handshake) = await control.ReceiveExactAsync<HandshakeResponsePayload>(
+                PacketType.HandshakeResponse,
+                handshakeCts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[Client] TLS/PSK handshake failed: {ex.Message}");
+            sessionKeys?.Dispose();
+            if (control is not null) await control.DisposeAsync().ConfigureAwait(false);
+            else tcpSocket.Dispose();
+            return 1;
+        }
+
+        await using var _controlScope = control;
+        using var _keysScope = sessionKeys;
+
+        // Send authenticated UDP punch packet to open stateful firewall conntrack
         var hostUdpEndPoint = new IPEndPoint(targetIp, handshake.HostUdpPort);
-        byte[] punchPacket = new byte[ProtocolConstants.PacketHeaderSize];
-        PacketCodec.WriteRawPacket(punchPacket, PacketType.Ping, 0, Stopwatch.GetTimestamp(), ReadOnlySpan<byte>.Empty);
-        udpSocket.SendTo(punchPacket, SocketFlags.None, hostUdpEndPoint);
+        byte[] punchPacket = new byte[ProtocolConstants.PacketHeaderSize + RemoteAuthCrypto.HmacSize];
+        int punchLen = RemoteAuthCrypto.WriteAuthenticatedUdpPunch(
+            punchPacket,
+            sessionKeys.AesKey,
+            sessionKeys.NonceSalt,
+            Stopwatch.GetTimestamp());
+        udpSocket.SendTo(punchPacket, 0, punchLen, SocketFlags.None, hostUdpEndPoint);
 
         Console.WriteLine(
-            $"[Client] Connected! Stream: {handshake.Width}x{handshake.Height} @ {handshake.RefreshRateHz}Hz | Codec: {handshake.Codec} | Mode: {(viewOnly ? "VIEW-ONLY" : "INTERACTIVE")}");
+            $"[Client] Authenticated! Stream: {handshake.Width}x{handshake.Height} @ {handshake.RefreshRateHz}Hz | Codec: {handshake.Codec} | AEAD: AES-256-GCM | Mode: {(viewOnly ? "VIEW-ONLY" : "INTERACTIVE")}");
 
         double latestRttMs = 0;
         var clipboardSync = new ClipboardSyncAgent(new Win32Clipboard());
@@ -127,7 +194,6 @@ internal static class Program
         window.OnRequestIdr += () => _ = control.SendAsync(PacketType.RequestIdr, new RequestIdrPayload(), cancellationToken: cts.Token);
         window.OnClosed += () => cts.Cancel();
 
-        // Control receive task (handles Pong for RTT telemetry)
         var controlReadTask = Task.Run(async () =>
         {
             try
@@ -170,7 +236,6 @@ internal static class Program
             }
         });
 
-        // Periodic Ping task (1 Hz)
         var pingTask = Task.Run(async () =>
         {
             while (!cts.IsCancellationRequested)
@@ -183,18 +248,29 @@ internal static class Program
                         cancellationToken: cts.Token).ConfigureAwait(false);
                     await Task.Delay(1000, cts.Token).ConfigureAwait(false);
                 }
-                catch
+                catch (OperationCanceledException)
                 {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    Trace.WriteLine($"[Client] Ping loop ended: {ex.Message}");
                     break;
                 }
             }
         });
 
-        // Dedicated UDP receive + reassemble + GPU H.264 (D3D11VA) or SIMD XOR/LZ4 decode thread
+        byte[] aesKeyCopy = sessionKeys.AesKey.ToArray();
+        byte[] nonceSaltCopy = sessionKeys.NonceSalt.ToArray();
+
         var videoRecvTask = Task.Factory.StartNew(() =>
         {
             Thread.CurrentThread.Priority = ThreadPriority.AboveNormal;
             using var reassembler = new UdpFrameReassembler(slotCount: 4);
+            reassembler.ConfigureAead(aesKeyCopy, nonceSaltCopy);
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(aesKeyCopy);
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(nonceSaltCopy);
+
             using var lz4Decoder = new SimdXorLz4Decoder();
 
             D3D11SwapChainRenderer? gpuRenderer = null;
@@ -304,7 +380,6 @@ internal static class Program
 
                     long now = Stopwatch.GetTimestamp();
 
-                    // Auto-recover if the initial IDR keyframe lost a UDP slice on Wi-Fi
                     if (totalFramesPresented == 0 && now - connectStart >= Stopwatch.Frequency * 7 / 10)
                     {
                         if (now - lastIdrSentTicks >= Stopwatch.Frequency * 12 / 10)
@@ -339,12 +414,17 @@ internal static class Program
             }
         }, cts.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-        // Run Win32 UI message loop on main thread until window closes
         window.RunMessageLoop();
 
         cts.Cancel();
-        try { udpSocket.Close(); } catch { }
-        try { await Task.WhenAll(controlReadTask, pingTask, videoRecvTask, clipboardWatchTask).ConfigureAwait(false); } catch { }
+        try { udpSocket.Close(); }
+        catch (ObjectDisposedException) { }
+        catch (SocketException ex) { Trace.WriteLine($"[Client] UDP socket close ignored: {ex.Message}"); }
+
+        try { await Task.WhenAll(controlReadTask, pingTask, videoRecvTask, clipboardWatchTask).ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Trace.WriteLine($"[Client] Task shutdown warning: {ex.Message}"); }
+
         return 0;
     }
 
@@ -358,7 +438,7 @@ internal static class Program
         long now = Stopwatch.GetTimestamp();
         if (now - lastIdrSentTicks < Stopwatch.Frequency * 4 / 10)
         {
-            return; // Throttle IDR requests to 2.5 Hz max to prevent Wi-Fi IDR storms
+            return;
         }
 
         lastIdrSentTicks = now;
@@ -374,6 +454,8 @@ internal static class Program
         Console.WriteLine("Usage: Glacier.Remote.Client [options]");
         Console.WriteLine("  --host <ip|name>    Host IP/hostname (omit to auto-discover on LAN)");
         Console.WriteLine("  --port <port>       TCP control port (default: 47891)");
+        Console.WriteLine("  --psk <secret>      Pre-shared key for TLS 1.3 + HMAC authentication (or --psk-file / GLACIER_REMOTE_PSK)");
+        Console.WriteLine("  --psk-file <path>   Read pre-shared key from file");
         Console.WriteLine("  --view-only         Disable sending mouse/keyboard input (safe for loopback tests)");
     }
 }

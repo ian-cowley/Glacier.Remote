@@ -4,7 +4,7 @@ After=graphical-session.target pipewire.service
 
 [Service]
 Type=simple
-ExecStart=%h/.local/share/glacier-remote/Glacier.Remote.Host --fps 60 --bitrate 6
+ExecStart=%h/.local/share/glacier-remote/Glacier.Remote.Host --fps 60 --bitrate 6 --psk-file %h/.config/Glacier.Remote/host.psk
 Restart=always
 RestartSec=3
 Environment=DOTNET_CLI_TELEMETRY_OPTOUT=1

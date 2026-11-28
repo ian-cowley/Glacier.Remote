@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\glacier-remote.ico</ApplicationIcon>
@@ -17,14 +18,21 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Avalonia" Version="11.2.6" />
-    <PackageReference Include="Avalonia.Desktop" Version="11.2.6" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.2.6" />
-    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.2.6" />
-    <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
+    <PackageReference Include="Avalonia" VersionOverride="11.2.6" />
+    <PackageReference Include="Avalonia.Desktop" VersionOverride="11.2.6" />
+    <PackageReference Include="Avalonia.Themes.Fluent" VersionOverride="11.2.6" />
+    <PackageReference Include="Avalonia.Fonts.Inter" VersionOverride="11.2.6" />
+    <!-- Pins Avalonia.FreeDesktop 11.2.6 transitive Tmds.DBus.Protocol from 0.20.0 to 0.21.3 (NU1903 / GHSA-xrw6-gwf8-vvr9) -->
+    <PackageReference Include="Tmds.DBus.Protocol" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Glacier.Remote.Protocol\Glacier.Remote.Protocol.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>Glacier.Remote.Tests</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
 </Project>

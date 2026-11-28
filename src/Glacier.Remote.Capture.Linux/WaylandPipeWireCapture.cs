@@ -1,149 +1,23 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using Glacier.Remote.Protocol.Abstractions;
+using Microsoft.Win32.SafeHandles;
 
 namespace Glacier.Remote.Capture.Linux;
 
 /// <summary>
-/// Universal Linux Wayland screen capture via XDG Desktop Portal (org.freedesktop.portal.ScreenCast)
-/// + PipeWire (gst-launch-1.0 pipewiresrc). Works on GNOME (Fedora), KDE Plasma, Hyprland, and Sway.
-/// Saves the portal restore_token (~/.config/glacier_remote_portal_token) so you only approve once.
+/// Universal Linux Wayland screen capture via <see cref="XdgScreenCastPortalClient"/> (<c>Tmds.DBus.Protocol</c>)
+/// + in-process GStreamer <c>pipewiresrc</c> (<c>[LibraryImport]</c> to <c>libgstreamer-1.0.so.0</c>).
 /// </summary>
 [SupportedOSPlatform("linux")]
-public sealed class WaylandPipeWireCapture : IScreenCapture
+public sealed unsafe class WaylandPipeWireCapture : IScreenCapture
 {
-    private const string PortalHelperScript = """
-        import sys, os, subprocess, random
-        import gi
-        from gi.repository import Gio, GLib
-
-        downscale = int(sys.argv[1]) if len(sys.argv) > 1 else 1
-        token_path = os.path.expanduser('~/.config/glacier_remote_portal_token')
-        os.makedirs(os.path.dirname(token_path), exist_ok=True)
-        restore_token = None
-        if os.path.exists(token_path):
-            try:
-                t = open(token_path, 'r').read().strip()
-                if t:
-                    restore_token = t
-            except Exception:
-                pass
-
-        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        sender = bus.get_unique_name()[1:].replace('.', '_')
-        loop = GLib.MainLoop()
-
-        def call_portal(method, args_sig, args_val):
-            tok = f'glacier_{random.randint(100000, 999999)}'
-            req_path = f'/org/freedesktop/portal/desktop/request/{sender}/{tok}'
-            res_box = {}
-
-            def on_resp(conn, s, p, iface, sig, params):
-                code, results = params.unpack()
-                res_box['code'] = code
-                res_box['results'] = results
-                loop.quit()
-
-            sub = bus.signal_subscribe(
-                'org.freedesktop.portal.Desktop',
-                'org.freedesktop.portal.Request',
-                'Response',
-                req_path,
-                None,
-                Gio.DBusSignalFlags.NONE,
-                on_resp
-            )
-
-            # Inject handle_token into options dict (last element of tuple)
-            args_list = list(args_val)
-            opts = dict(args_list[-1])
-            opts['handle_token'] = GLib.Variant('s', tok)
-            args_list[-1] = opts
-
-            bus.call_sync(
-                'org.freedesktop.portal.Desktop',
-                '/org/freedesktop/portal/desktop',
-                'org.freedesktop.portal.ScreenCast',
-                method,
-                GLib.Variant(args_sig, tuple(args_list)),
-                None, Gio.DBusCallFlags.NONE, 10000, None
-            )
-            loop.run()
-            bus.signal_unsubscribe(sub)
-            if res_box.get('code', 1) != 0:
-                raise RuntimeError(f'Portal {method} cancelled or failed (code={res_box.get("code")})')
-            return res_box['results']
-
-        # 1. CreateSession
-        sess_tok = f'glacier_sess_{random.randint(100000, 999999)}'
-        r1 = call_portal('CreateSession', '(a{sv})', ({'session_handle_token': GLib.Variant('s', sess_tok)},))
-        session_handle = r1['session_handle']
-
-        # 2. SelectSources (types=1 Monitor, cursor_mode=2 Embedded, persist_mode=2 Persistent)
-        sel_opts = {
-            'types': GLib.Variant('u', 1),
-            'multiple': GLib.Variant('b', False),
-            'cursor_mode': GLib.Variant('u', 2),
-            'persist_mode': GLib.Variant('u', 2),
-        }
-        if restore_token:
-            sel_opts['restore_token'] = GLib.Variant('s', restore_token)
-        call_portal('SelectSources', '(oa{sv})', (session_handle, sel_opts))
-
-        # 3. Start (may show one-time Wayland "Share Screen" dialog if no restore_token)
-        sys.stderr.write('WAITING_PORTAL_APPROVAL\n')
-        sys.stderr.flush()
-        r3 = call_portal('Start', '(osa{sv})', (session_handle, '', {}))
-
-        new_tok = r3.get('restore_token')
-        if new_tok:
-            try:
-                open(token_path, 'w').write(str(new_tok))
-            except Exception:
-                pass
-
-        streams = r3.get('streams', [])
-        if not streams:
-            raise RuntimeError('Portal returned no PipeWire streams')
-
-        node_id, props = streams[0]
-        size = props.get('size', (1920, 1080))
-        native_w, native_h = int(size[0]), int(size[1])
-        out_w, out_h = native_w // downscale, native_h // downscale
-
-        # 4. OpenPipeWireRemote -> inherit FD directly into gst-launch-1.0
-        res_var, fd_list = bus.call_with_unix_fd_list_sync(
-            'org.freedesktop.portal.Desktop',
-            '/org/freedesktop/portal/desktop',
-            'org.freedesktop.portal.ScreenCast',
-            'OpenPipeWireRemote',
-            GLib.Variant('(oa{sv})', (session_handle, {})),
-            None, Gio.DBusCallFlags.NONE, 5000, None, None
-        )
-        pw_fd = fd_list.steal_fds()[res_var.unpack()[0]]
-
-        sys.stderr.write(f'READY {node_id} {out_w} {out_h} 60\n')
-        sys.stderr.flush()
-
-        gst_cmd = [
-            'gst-launch-1.0', '-q',
-            'pipewiresrc', f'fd={pw_fd}', f'path={node_id}', 'do-timestamp=true', 'keepalive-time=100',
-            '!', 'videoconvert',
-        ]
-        if downscale > 1:
-            gst_cmd += ['!', 'videoscale']
-        gst_cmd += [
-            '!', f'video/x-raw,format=BGRA,width={out_w},height={out_h}',
-            '!', 'fdsink', 'fd=1'
-        ]
-
-        proc = subprocess.Popen(gst_cmd, pass_fds=(pw_fd,), stdout=sys.stdout.buffer, stderr=subprocess.DEVNULL)
-        proc.wait()
-        """;
-
     private readonly int _downscaleFactor;
     private readonly object _frameLock = new();
-    private Process? _helperProcess;
+    private readonly object _pipelineLock = new();
+    private PortalScreenCastSession? _portalSession;
+    private nint _pipeline;
+    private nint _appsink;
     private Thread? _readerThread;
     private byte[] _latestFrame = Array.Empty<byte>();
     private long _latestFrameSeq;
@@ -169,76 +43,48 @@ public sealed class WaylandPipeWireCapture : IScreenCapture
 
     private void Initialize()
     {
-        string uid = GetCurrentUid();
-        string runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") ?? $"/run/user/{uid}";
-        string dbusAddr = Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS") ?? $"unix:path={runtimeDir}/bus";
+        NativeGStreamer.EnsureInitialized();
 
-        var psi = new ProcessStartInfo("python3")
+        PortalScreenCastSession session = XdgScreenCastPortalClient.OpenSessionAsync(
+            multipleMonitors: false,
+            onWaitingApproval: static () =>
+                Console.WriteLine("[Wayland] Waiting for screen-share approval on the Linux desktop (one-time; saved via restore_token)..."))
+            .GetAwaiter()
+            .GetResult();
+
+        _portalSession = session;
+        SafeFileHandle pwFd = session.PipeWireFd;
+        PortalStreamInfo stream = session.Streams[0];
+        PipeWireNodeId = stream.NodeId;
+        Width = Math.Max(1, stream.NativeWidth / _downscaleFactor);
+        Height = Math.Max(1, stream.NativeHeight / _downscaleFactor);
+        RefreshRateHz = 60;
+
+        int fd = pwFd.DangerousGetHandle().ToInt32();
+        string scaleStage = _downscaleFactor > 1 ? " ! videoscale" : "";
+        string pipeDesc =
+            $"pipewiresrc fd={fd} path={PipeWireNodeId} do-timestamp=true keepalive-time=100 " +
+            $"! videoconvert{scaleStage} " +
+            $"! video/x-raw,format=BGRA,width={Width},height={Height} " +
+            $"! appsink name=sink sync=false max-buffers=2 drop=true";
+
+        _pipeline = NativeGStreamer.gst_parse_launch(pipeDesc, out nint err);
+        if (_pipeline == 0 || err != 0)
         {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false
-        };
-        psi.ArgumentList.Add("-u");
-        psi.ArgumentList.Add("-c");
-        psi.ArgumentList.Add(PortalHelperScript);
-        psi.ArgumentList.Add(_downscaleFactor.ToString());
-        psi.Environment["XDG_RUNTIME_DIR"] = runtimeDir;
-        psi.Environment["DBUS_SESSION_BUS_ADDRESS"] = dbusAddr;
-
-        _helperProcess = Process.Start(psi)
-            ?? throw new InvalidOperationException("Failed to start python3 Wayland Portal ScreenCast helper.");
-
-        // Read status lines on stderr until READY (allow up to 60s if user needs to click "Share" on the one-time Wayland portal dialog)
-        string? readyLine = null;
-        var stderrLog = new List<string>();
-        using var portalTimeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-        try
-        {
-            while (!portalTimeoutCts.IsCancellationRequested)
-            {
-                string? line = _helperProcess.StandardError.ReadLineAsync(portalTimeoutCts.Token).AsTask().GetAwaiter().GetResult();
-                if (line is null) break;
-
-                if (line == "WAITING_PORTAL_APPROVAL")
-                {
-                    Console.WriteLine("[Wayland] Waiting for screen-share approval on the Linux desktop (one-time; saved via restore_token)...");
-                    continue;
-                }
-
-                if (line.StartsWith("READY ", StringComparison.Ordinal))
-                {
-                    readyLine = line;
-                    break;
-                }
-
-                stderrLog.Add(line);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-
-        if (readyLine is null)
-        {
-            if (_helperProcess.HasExited)
-            {
-                string tail = _helperProcess.StandardError.ReadToEnd();
-                if (!string.IsNullOrWhiteSpace(tail)) stderrLog.Add(tail);
-            }
-            string err = stderrLog.Count > 0 ? string.Join(Environment.NewLine, stderrLog) : "timed out waiting for Portal approval";
+            string msg = err != 0 ? NativeGStreamer.ConsumeGError(err) : "gst_parse_launch returned null";
             Dispose();
-            throw new InvalidOperationException($"Wayland Portal ScreenCast failed: {err}");
+            throw new InvalidOperationException($"Failed to create Wayland PipeWire GStreamer pipeline: {msg}");
         }
 
-        // READY <node_id> <width> <height> <fps>
-        string[] parts = readyLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        PipeWireNodeId = uint.Parse(parts[1]);
-        Width = int.Parse(parts[2]);
-        Height = int.Parse(parts[3]);
-        RefreshRateHz = int.Parse(parts[4]);
+        _appsink = NativeGStreamer.gst_bin_get_by_name(_pipeline, "sink");
+        if (_appsink == 0)
+        {
+            Dispose();
+            throw new InvalidOperationException("Wayland PipeWire pipeline missing 'sink' appsink element.");
+        }
 
         _latestFrame = new byte[Width * Height * 4];
+        NativeGStreamer.gst_element_set_state(_pipeline, NativeGStreamer.GstStatePlaying);
 
         _readerThread = new Thread(ReadPipeLoop)
         {
@@ -251,40 +97,81 @@ public sealed class WaylandPipeWireCapture : IScreenCapture
 
     private void ReadPipeLoop()
     {
-        if (_helperProcess is null) return;
-
         int frameBytes = Width * Height * 4;
-        byte[] staging = new byte[frameBytes];
-        Stream stdout = _helperProcess.StandardOutput.BaseStream;
 
         try
         {
             while (!_disposed)
             {
-                int offset = 0;
-                while (offset < frameBytes && !_disposed)
+                nint sink = 0;
+                lock (_pipelineLock)
                 {
-                    int n = stdout.Read(staging, offset, frameBytes - offset);
-                    if (n <= 0) return;
-                    offset += n;
+                    if (!_disposed && _appsink != 0)
+                    {
+                        sink = NativeGStreamer.gst_object_ref(_appsink);
+                    }
                 }
 
-                if (offset == frameBytes)
+                if (sink == 0) break;
+
+                nint sample;
+                try
                 {
-                    long ts = Stopwatch.GetTimestamp();
-                    lock (_frameLock)
+                    sample = NativeGStreamer.gst_app_sink_try_pull_sample(sink, 100_000_000UL);
+                }
+                finally
+                {
+                    NativeGStreamer.gst_object_unref(sink);
+                }
+
+                if (sample == 0)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    nint buf = NativeGStreamer.gst_sample_get_buffer(sample);
+                    if (buf == 0) continue;
+
+                    NativeGStreamer.GstMapInfo mapInfo;
+                    if (!NativeGStreamer.gst_buffer_map(buf, &mapInfo, NativeGStreamer.GstMapRead))
                     {
-                        Buffer.BlockCopy(staging, 0, _latestFrame, 0, frameBytes);
-                        _latestCaptureTicks = ts;
-                        _latestFrameSeq++;
-                        Monitor.PulseAll(_frameLock);
+                        continue;
                     }
+
+                    try
+                    {
+                        if (mapInfo.Size >= (nuint)frameBytes)
+                        {
+                            long ts = Stopwatch.GetTimestamp();
+                            var src = new ReadOnlySpan<byte>(mapInfo.Data, frameBytes);
+                            lock (_frameLock)
+                            {
+                                src.CopyTo(_latestFrame);
+                                _latestCaptureTicks = ts;
+                                _latestFrameSeq++;
+                                Monitor.PulseAll(_frameLock);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        NativeGStreamer.gst_buffer_unmap(buf, &mapInfo);
+                    }
+                }
+                finally
+                {
+                    NativeGStreamer.gst_mini_object_unref(sample);
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Pipe closed on shutdown.
+            if (!_disposed)
+            {
+                Trace.WriteLine($"[WaylandPipeWireCapture] Reader loop terminated unexpectedly: {ex}");
+            }
         }
     }
 
@@ -328,19 +215,6 @@ public sealed class WaylandPipeWireCapture : IScreenCapture
         }
     }
 
-    private static string GetCurrentUid()
-    {
-        try
-        {
-            var psi = new ProcessStartInfo("id", "-u") { RedirectStandardOutput = true, UseShellExecute = false };
-            using var p = Process.Start(psi);
-            string? s = p?.StandardOutput.ReadToEnd().Trim();
-            if (!string.IsNullOrEmpty(s)) return s;
-        }
-        catch { }
-        return "1000";
-    }
-
     public void Dispose()
     {
         if (_disposed) return;
@@ -348,8 +222,43 @@ public sealed class WaylandPipeWireCapture : IScreenCapture
 
         lock (_frameLock) { Monitor.PulseAll(_frameLock); }
 
-        try { if (_helperProcess is { HasExited: false }) _helperProcess.Kill(entireProcessTree: true); } catch { }
-        try { _helperProcess?.Dispose(); } catch { }
-        _helperProcess = null;
+        lock (_pipelineLock)
+        {
+            if (_pipeline != 0)
+            {
+                try { NativeGStreamer.gst_element_set_state(_pipeline, NativeGStreamer.GstStateNull); }
+                catch (Exception ex) { Trace.WriteLine($"[WaylandPipeWireCapture] GST_STATE_NULL ignored: {ex.Message}"); }
+            }
+        }
+
+        if (_readerThread is { } t && t != Thread.CurrentThread)
+        {
+            if (!t.Join(TimeSpan.FromSeconds(2)))
+            {
+                Trace.WriteLine("[WaylandPipeWireCapture] Reader thread did not exit within 2s during Dispose.");
+            }
+        }
+        _readerThread = null;
+
+        lock (_pipelineLock)
+        {
+            if (_appsink != 0)
+            {
+                try { NativeGStreamer.gst_object_unref(_appsink); }
+                catch (Exception ex) { Trace.WriteLine($"[WaylandPipeWireCapture] appsink unref ignored: {ex.Message}"); }
+                _appsink = 0;
+            }
+
+            if (_pipeline != 0)
+            {
+                try { NativeGStreamer.gst_object_unref(_pipeline); }
+                catch (Exception ex) { Trace.WriteLine($"[WaylandPipeWireCapture] pipeline unref ignored: {ex.Message}"); }
+                _pipeline = 0;
+            }
+        }
+
+        try { _portalSession?.Dispose(); }
+        catch (Exception ex) { Trace.WriteLine($"[WaylandPipeWireCapture] Portal session dispose ignored: {ex.Message}"); }
+        _portalSession = null;
     }
 }

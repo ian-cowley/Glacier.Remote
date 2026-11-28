@@ -13,21 +13,34 @@ namespace Glacier.Remote.Protocol.Transport;
 /// </summary>
 public sealed class TcpControlChannel : IAsyncDisposable
 {
-    private readonly Socket _socket;
-    private readonly NetworkStream _stream;
+    private readonly Socket? _socket;
+    private readonly Stream _stream;
+    private readonly bool _leaveOpen;
     private readonly PipeReader _reader;
     private readonly PipeWriter _writer;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private uint _sequenceNumber;
     private bool _disposed;
 
-    public Socket Socket => _socket;
+    public Socket? Socket => _socket;
 
     public TcpControlChannel(Socket connectedSocket)
+        : this(
+            new NetworkStream(connectedSocket ?? throw new ArgumentNullException(nameof(connectedSocket)), ownsSocket: true),
+            connectedSocket,
+            leaveOpen: false)
     {
-        _socket = connectedSocket ?? throw new ArgumentNullException(nameof(connectedSocket));
-        _socket.NoDelay = true;
-        _stream = new NetworkStream(_socket, ownsSocket: true);
+    }
+
+    public TcpControlChannel(Stream stream, Socket? socket = null, bool leaveOpen = false)
+    {
+        _stream = stream ?? throw new ArgumentNullException(nameof(stream));
+        _socket = socket;
+        _leaveOpen = leaveOpen;
+        if (_socket is not null)
+        {
+            _socket.NoDelay = true;
+        }
         _reader = PipeReader.Create(_stream, new StreamPipeReaderOptions(leaveOpen: true));
         _writer = PipeWriter.Create(_stream, new StreamPipeWriterOptions(leaveOpen: true));
     }
@@ -223,9 +236,18 @@ public sealed class TcpControlChannel : IAsyncDisposable
         if (_disposed) return;
         _disposed = true;
 
-        try { await _reader.CompleteAsync().ConfigureAwait(false); } catch { }
-        try { await _writer.CompleteAsync().ConfigureAwait(false); } catch { }
-        try { _stream.Dispose(); } catch { }
+        try { await _reader.CompleteAsync().ConfigureAwait(false); }
+        catch (Exception ex) { Trace.WriteLine($"[TcpControlChannel] Reader complete ignored: {ex.Message}"); }
+
+        try { await _writer.CompleteAsync().ConfigureAwait(false); }
+        catch (Exception ex) { Trace.WriteLine($"[TcpControlChannel] Writer complete ignored: {ex.Message}"); }
+
+        if (!_leaveOpen)
+        {
+            try { _stream.Dispose(); }
+            catch (Exception ex) { Trace.WriteLine($"[TcpControlChannel] Stream dispose ignored: {ex.Message}"); }
+        }
+
         _writeLock.Dispose();
     }
 }

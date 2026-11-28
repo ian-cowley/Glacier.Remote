@@ -66,8 +66,17 @@ StartupNotify=true
 EOF
 update-desktop-database "${DESKTOP_DIR}" 2>/dev/null || true
 
-# 4. Install systemd --user service for Glacier.Remote.Host
+# 4. Install systemd --user service for Glacier.Remote.Host (with 0600 host.psk)
 echo "[3/5] Installing systemd user service (${SERVICE_NAME})..."
+CONFIG_DIR="${HOME}/.config/Glacier.Remote"
+PSK_FILE="${CONFIG_DIR}/host.psk"
+mkdir -p "${CONFIG_DIR}"
+if [[ ! -s "${PSK_FILE}" ]]; then
+    umask 077
+    head -c 32 /dev/urandom | base64 | tr -d '=\n' | tr '+/' '-_' > "${PSK_FILE}"
+fi
+chmod 0600 "${PSK_FILE}"
+
 cat > "${SYSTEMD_DIR}/${SERVICE_NAME}" <<EOF
 [Unit]
 Description=Glacier.Remote Low-Latency LAN Remote Desktop Host
@@ -75,7 +84,7 @@ After=graphical-session.target pipewire.service
 
 [Service]
 Type=simple
-ExecStart=${INSTALL_DIR}/Glacier.Remote.Host --fps 60 --bitrate 6
+ExecStart=${INSTALL_DIR}/Glacier.Remote.Host --fps 60 --bitrate 6 --psk-file ${PSK_FILE}
 Restart=always
 RestartSec=3
 Environment=DOTNET_CLI_TELEMETRY_OPTOUT=1

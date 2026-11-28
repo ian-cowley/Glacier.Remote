@@ -1,7 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="Glacier.Remote.App.Views.MachineDialog"
-        Width="440" Height="420"
+        Width="440" Height="485"
         CanResize="False"
         WindowStartupLocation="CenterOwner"
         Icon="avares://Glacier.Remote.App/Assets/glacier-remote.ico"
@@ -33,13 +33,17 @@
           <ComboBox x:Name="PlatformBox" HorizontalAlignment="Stretch" SelectedIndex="0">
             <ComboBoxItem Content="Linux" />
             <ComboBoxItem Content="Windows" />
-            <ComboBoxItem Content="macOS" />
           </ComboBox>
         </StackPanel>
         <StackPanel Grid.Column="2" VerticalAlignment="Bottom" Margin="0,0,0,4">
           <CheckBox x:Name="ViewOnlyCheck" Content="View-Only (No Input)" Foreground="#E2E8F0" />
         </StackPanel>
       </Grid>
+
+      <StackPanel Spacing="4">
+        <TextBlock Text="Pre-Shared Key (PSK)" FontSize="12" Foreground="#94A3B8" />
+        <TextBox x:Name="PskBox" PasswordChar="•" Watermark="Required secret shared with Host" />
+      </StackPanel>
 
       <StackPanel Spacing="4">
         <TextBlock Text="Notes (optional)" FontSize="12" Foreground="#94A3B8" />

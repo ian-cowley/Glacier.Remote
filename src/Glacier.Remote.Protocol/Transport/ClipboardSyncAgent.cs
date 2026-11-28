@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using Glacier.Remote.Protocol.Abstractions;
 using Glacier.Remote.Protocol.Wire;
@@ -34,8 +35,9 @@ public sealed class ClipboardSyncAgent
         {
             _provider.WriteText(text);
         }
-        catch
+        catch (Exception ex)
         {
+            Trace.WriteLine($"[ClipboardSyncAgent] Failed to write remote clipboard text: {ex.Message}");
         }
     }
 
@@ -49,7 +51,10 @@ public sealed class ClipboardSyncAgent
                 lock (_syncLock) { _lastSyncedText = initial; }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[ClipboardSyncAgent] Initial clipboard read skipped: {ex.Message}");
+        }
 
         while (!ct.IsCancellationRequested)
         {
@@ -67,8 +72,9 @@ public sealed class ClipboardSyncAgent
             {
                 current = _provider.TryReadTextIfChanged();
             }
-            catch
+            catch (Exception ex)
             {
+                Trace.WriteLine($"[ClipboardSyncAgent] Clipboard poll error: {ex.Message}");
                 continue;
             }
 
@@ -87,8 +93,13 @@ public sealed class ClipboardSyncAgent
             {
                 await control.SendRawAsync(PacketType.ClipboardText, utf8, cancellationToken: ct).ConfigureAwait(false);
             }
-            catch
+            catch (OperationCanceledException)
             {
+                break;
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine($"[ClipboardSyncAgent] Clipboard send loop ended: {ex.Message}");
                 break;
             }
         }

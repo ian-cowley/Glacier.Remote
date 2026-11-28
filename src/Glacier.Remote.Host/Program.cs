@@ -1,13 +1,16 @@
 using System.Buffers;
 using System.Diagnostics;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
+using System.Security.Cryptography.X509Certificates;
 using Glacier.Remote.Capture.Linux;
 using Glacier.Remote.Capture.Windows;
 using Glacier.Remote.Protocol.Abstractions;
 using Glacier.Remote.Protocol.Codecs;
 using Glacier.Remote.Protocol.Discovery;
+using Glacier.Remote.Protocol.Security;
 using Glacier.Remote.Protocol.Transport;
 using Glacier.Remote.Protocol.Wire;
 using TerraFX.Interop.DirectX;
@@ -28,6 +31,8 @@ internal static class Program
         bool enableInput = true;
         bool enableDiscovery = true;
         bool probeOnly = false;
+        string? pskArg = null;
+        string? pskFileArg = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -56,6 +61,12 @@ internal static class Program
                         ? VideoCodecId.SimdXorLz4
                         : VideoCodecId.H264;
                     break;
+                case "--psk" when i + 1 < args.Length:
+                    pskArg = args[++i];
+                    break;
+                case "--psk-file" when i + 1 < args.Length:
+                    pskFileArg = args[++i];
+                    break;
                 case "--no-input":
                     enableInput = false;
                     break;
@@ -75,8 +86,29 @@ internal static class Program
         bool isLinux = OperatingSystem.IsLinux();
         if (!isWindows && !isLinux)
         {
-            Console.Error.WriteLine("[Glacier.Remote.Host] Supported host platforms: Windows 8+ (DXGI) and Linux (X11 MIT-SHM + /dev/uinput).");
+            Console.Error.WriteLine("[Glacier.Remote.Host] Supported host platforms: Windows 8+ (DXGI) and Linux (Wayland PipeWire / X11 MIT-SHM + /dev/uinput).");
             return 1;
+        }
+
+        string? psk = null;
+        if (!probeOnly)
+        {
+            try
+            {
+                psk = RemoteAuthCrypto.ResolvePsk(pskArg, pskFileArg);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[Glacier.Remote.Host] Failed to load PSK: {ex.Message}");
+                return 1;
+            }
+
+            if (string.IsNullOrWhiteSpace(psk))
+            {
+                Console.Error.WriteLine(
+                    $"[Glacier.Remote.Host] Error: a pre-shared key (PSK) is required. Pass --psk <secret>, --psk-file <path>, or set {RemoteAuthCrypto.PskEnvironmentVariable}.");
+                return 1;
+            }
         }
 
         using var cts = new CancellationTokenSource();
@@ -87,7 +119,7 @@ internal static class Program
         };
 
         Console.WriteLine("============================================================");
-        Console.WriteLine($"  Glacier.Remote Host ({(isWindows ? "Windows DXGI + GPU H.264" : "Linux X11-SHM + /dev/uinput")})");
+        Console.WriteLine($"  Glacier.Remote Host ({(isWindows ? "Windows DXGI + GPU H.264" : "Linux Wayland PipeWire / X11-SHM + /dev/uinput")})");
         Console.WriteLine("============================================================");
 
         IScreenCapture? capture = null;
@@ -190,9 +222,13 @@ internal static class Program
             Console.WriteLine("[Probe] Timed out waiting for a desktop frame.");
             return 3;
         }
+
+        using X509Certificate2 serverCert = RemoteAuthCrypto.CreateEphemeralServerCertificate();
+        byte[] serverCertSha256 = RemoteAuthCrypto.ComputeCertificateSha256(serverCert);
+
         Console.WriteLine($"  Target FPS   : {targetFps}");
-        Console.WriteLine($"  Control TCP  : 0.0.0.0:{controlPort} (NoDelay=true)");
-        Console.WriteLine($"  Video UDP    : 0.0.0.0:{videoPort} (MTU={ProtocolConstants.MaxUdpDatagramBytes}B)");
+        Console.WriteLine($"  Control TCP  : 0.0.0.0:{controlPort} (TLS 1.3 + Cert-Bound PSK, 3s handshake timeout)");
+        Console.WriteLine($"  Video UDP    : 0.0.0.0:{videoPort} (AES-256-GCM AEAD, MTU={ProtocolConstants.MaxUdpDatagramBytes}B)");
         Console.WriteLine($"  Input Inject : {(injector is not null ? (isWindows ? "ENABLED (Win32 SendInput)" : "ENABLED (/dev/uinput)") : "DISABLED")}");
         Console.WriteLine($"  LAN Beacon   : {(enableDiscovery ? $"UDP :{ProtocolConstants.DefaultDiscoveryPort}" : "DISABLED")}");
         Console.WriteLine("------------------------------------------------------------");
@@ -213,14 +249,19 @@ internal static class Program
         using var tcpListener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         tcpListener.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
         tcpListener.Bind(new IPEndPoint(IPAddress.Any, controlPort));
-        tcpListener.Listen(4);
+        tcpListener.Listen(8);
 
         using var udpSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         udpSocket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
         udpSocket.SendBufferSize = 4 * 1024 * 1024;
         udpSocket.Bind(new IPEndPoint(IPAddress.Any, videoPort));
 
-        Console.WriteLine("[Host] Waiting for client connection...");
+        Console.WriteLine("[Host] Waiting for authenticated client connection...");
+
+        using var preAuthGate = new SemaphoreSlim(8, 8);
+        using var activeSessionGate = new SemaphoreSlim(1, 1);
+        var activeTasks = new List<Task>();
+        var tasksLock = new object();
 
         try
         {
@@ -236,20 +277,45 @@ internal static class Program
                     break;
                 }
 
-                await RunClientSessionAsync(
-                    clientSocket,
-                    udpSocket,
-                    (ushort)videoPort,
-                    capture,
-                    linuxH264Obj,
-                    injector,
-                    targetFps,
-                    (byte)downscale,
-                    preferredCodec,
-                    bitrateMbps,
-                    cts.Token).ConfigureAwait(false);
+                if (!preAuthGate.Wait(0))
+                {
+                    Console.WriteLine("[Host] Dropping excess unauthenticated connection (pre-auth queue full).");
+                    clientSocket.Dispose();
+                    continue;
+                }
 
-                Console.WriteLine("[Host] Client disconnected. Waiting for next connection...");
+                Task connTask = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await HandleAuthenticatedConnectionAsync(
+                            clientSocket,
+                            udpSocket,
+                            (ushort)videoPort,
+                            serverCert,
+                            serverCertSha256,
+                            psk!,
+                            activeSessionGate,
+                            capture,
+                            linuxH264Obj,
+                            injector,
+                            targetFps,
+                            (byte)downscale,
+                            preferredCodec,
+                            bitrateMbps,
+                            cts.Token).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        preAuthGate.Release();
+                    }
+                });
+
+                lock (tasksLock)
+                {
+                    activeTasks.RemoveAll(static t => t.IsCompleted);
+                    activeTasks.Add(connTask);
+                }
             }
         }
         finally
@@ -257,15 +323,131 @@ internal static class Program
             broadcaster?.Dispose();
             if (discoveryTask is not null)
             {
-                try { await discoveryTask.ConfigureAwait(false); } catch { }
+                try { await discoveryTask.ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                catch (Exception ex) { Console.WriteLine($"[Host] Discovery shutdown warning: {ex.Message}"); }
+            }
+
+            Task[] remaining;
+            lock (tasksLock) { remaining = [.. activeTasks]; }
+            if (remaining.Length > 0)
+            {
+                try { await Task.WhenAll(remaining).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+                catch (Exception ex) { Trace.WriteLine($"[Host] Session cleanup wait ended: {ex.Message}"); }
             }
         }
 
         return 0;
     }
 
-    private static async Task RunClientSessionAsync(
+    private static async Task HandleAuthenticatedConnectionAsync(
         Socket clientSocket,
+        Socket udpSocket,
+        ushort hostUdpPort,
+        X509Certificate2 serverCert,
+        byte[] serverCertSha256,
+        string psk,
+        SemaphoreSlim activeSessionGate,
+        IScreenCapture? capture,
+        object? linuxH264Obj,
+        IInputInjector? injector,
+        int targetFps,
+        byte downscale,
+        VideoCodecId preferredCodec,
+        int bitrateMbps,
+        CancellationToken hostCancellation)
+    {
+        var remoteIp = ((IPEndPoint)clientSocket.RemoteEndPoint!).Address;
+        Console.WriteLine($"[Session] Incoming TCP connection from {remoteIp}");
+
+        TcpControlChannel? control = null;
+        RemoteSessionKeys? sessionKeys = null;
+        bool holdsSessionGate = false;
+
+        try
+        {
+            HandshakeRequestPayload req;
+            using (var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(hostCancellation))
+            {
+                handshakeCts.CancelAfter(RemoteAuthCrypto.DefaultHandshakeTimeout);
+                using var abortReg = handshakeCts.Token.Register(static s =>
+                {
+                    try { ((Socket)s!).Dispose(); }
+                    catch (ObjectDisposedException) { }
+                }, clientSocket);
+
+                (SslStream sslStream, byte[] certHash) = await RemoteAuthCrypto.AuthenticateServerTlsAsync(
+                    clientSocket,
+                    serverCert,
+                    handshakeCts.Token).ConfigureAwait(false);
+
+                control = new TcpControlChannel(sslStream, clientSocket);
+
+                sessionKeys = await RemoteAuthCrypto.PerformServerAuthAsync(
+                    control,
+                    certHash.Length == 32 ? certHash : serverCertSha256,
+                    psk,
+                    handshakeCts.Token).ConfigureAwait(false);
+
+                (_, req) = await control.ReceiveExactAsync<HandshakeRequestPayload>(
+                    PacketType.HandshakeRequest,
+                    handshakeCts.Token).ConfigureAwait(false);
+            }
+
+            if (!await activeSessionGate.WaitAsync(TimeSpan.FromMilliseconds(250), hostCancellation).ConfigureAwait(false))
+            {
+                Console.WriteLine($"[Session] Rejecting {remoteIp}: another streaming session is already active.");
+                return;
+            }
+            holdsSessionGate = true;
+
+            await RunClientSessionAsync(
+                remoteIp,
+                control,
+                sessionKeys,
+                req,
+                udpSocket,
+                hostUdpPort,
+                capture,
+                linuxH264Obj,
+                injector,
+                targetFps,
+                downscale,
+                preferredCodec,
+                bitrateMbps,
+                hostCancellation).ConfigureAwait(false);
+
+            Console.WriteLine("[Host] Client disconnected. Waiting for next connection...");
+        }
+        catch (OperationCanceledException) when (!hostCancellation.IsCancellationRequested)
+        {
+            Console.WriteLine($"[Session] Handshake timed out (>3s) for {remoteIp}; closed.");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Session] Handshake/auth rejected for {remoteIp}: {ex.Message}");
+        }
+        finally
+        {
+            if (holdsSessionGate) activeSessionGate.Release();
+            sessionKeys?.Dispose();
+            if (control is not null)
+            {
+                await control.DisposeAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                try { clientSocket.Dispose(); }
+                catch (ObjectDisposedException) { }
+            }
+        }
+    }
+
+    private static async Task RunClientSessionAsync(
+        IPAddress remoteIp,
+        TcpControlChannel control,
+        RemoteSessionKeys sessionKeys,
+        HandshakeRequestPayload req,
         Socket udpSocket,
         ushort hostUdpPort,
         IScreenCapture? capture,
@@ -277,51 +459,71 @@ internal static class Program
         int bitrateMbps,
         CancellationToken hostCancellation)
     {
-        var remoteIp = ((IPEndPoint)clientSocket.RemoteEndPoint!).Address;
-        Console.WriteLine($"[Session] Client connected from {remoteIp}");
-
-        await using var control = new TcpControlChannel(clientSocket);
         using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(hostCancellation);
-
-        HandshakeRequestPayload req;
-        try
-        {
-            (_, req) = await control.ReceiveExactAsync<HandshakeRequestPayload>(
-                PacketType.HandshakeRequest,
-                sessionCts.Token).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[Session] Handshake failed: {ex.Message}");
-            return;
-        }
 
         // Negotiate codec: Windows GPU H.264 MFT, Linux Wayland GStreamer H.264, or SIMD XOR+LZ4
         VideoCodecId activeCodec = preferredCodec;
         object? h264EncoderObj = null;
-        int streamWidth = capture?.Width ?? 0;
-        int streamHeight = capture?.Height ?? 0;
+        IScreenCapture? sessionOwnedCapture = null;
+        IScreenCapture? activeCapture = capture;
+        int streamWidth = activeCapture?.Width ?? 0;
+        int streamHeight = activeCapture?.Height ?? 0;
 
         byte monitorCount = 1;
         byte activeMonitorIdx = 0;
 
         if (OperatingSystem.IsLinux() && linuxH264Obj is WaylandH264StreamSource linuxH264)
         {
-            activeCodec = VideoCodecId.H264;
-            streamWidth = linuxH264.Width;
-            streamHeight = linuxH264.Height;
-            monitorCount = (byte)Math.Clamp(linuxH264.MonitorCount, 1, 8);
-            activeMonitorIdx = (byte)linuxH264.ActiveMonitorIndex;
-
-            if (injector is UInputInjector uinput)
+            if (req.PreferredCodec == VideoCodecId.SimdXorLz4)
             {
-                uinput.SetActiveMonitorBounds(linuxH264.ActiveMonitorNativeRect, linuxH264.CombinedVirtualBounds);
+                // Honor client SimdXorLz4 preference instead of blindly streaming H.264 to a non-H.264 viewer.
+                if (activeCapture is null)
+                {
+                    try
+                    {
+                        sessionOwnedCapture = new X11ShmScreenCapture(downscale);
+                        activeCapture = sessionOwnedCapture;
+                        Console.WriteLine("[Session] Client requested SimdXorLz4 on Linux; using X11 MIT-SHM fallback.");
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[Session] X11 fallback unavailable for SimdXorLz4 ({ex.Message}); keeping H.264.");
+                    }
+                }
+
+                if (activeCapture is not null)
+                {
+                    activeCodec = VideoCodecId.SimdXorLz4;
+                    streamWidth = activeCapture.Width;
+                    streamHeight = activeCapture.Height;
+                }
+                else
+                {
+                    activeCodec = VideoCodecId.H264;
+                    streamWidth = linuxH264.Width;
+                    streamHeight = linuxH264.Height;
+                    monitorCount = (byte)Math.Clamp(linuxH264.MonitorCount, 1, 8);
+                    activeMonitorIdx = (byte)linuxH264.ActiveMonitorIndex;
+                }
+            }
+            else
+            {
+                activeCodec = VideoCodecId.H264;
+                streamWidth = linuxH264.Width;
+                streamHeight = linuxH264.Height;
+                monitorCount = (byte)Math.Clamp(linuxH264.MonitorCount, 1, 8);
+                activeMonitorIdx = (byte)linuxH264.ActiveMonitorIndex;
+
+                if (injector is UInputInjector uinput)
+                {
+                    uinput.SetActiveMonitorBounds(linuxH264.ActiveMonitorNativeRect, linuxH264.CombinedVirtualBounds);
+                }
             }
         }
         else if (activeCodec == VideoCodecId.H264 &&
             req.PreferredCodec == VideoCodecId.H264 &&
             OperatingSystem.IsWindowsVersionAtLeast(6, 2) &&
-            capture is DxgiDesktopDuplicator dxgiCap)
+            activeCapture is DxgiDesktopDuplicator dxgiCap)
         {
             monitorCount = (byte)Math.Clamp(dxgiCap.MonitorCount, 1, 8);
             activeMonitorIdx = (byte)dxgiCap.ActiveMonitorIndex;
@@ -358,7 +560,7 @@ internal static class Program
         else
         {
             activeCodec = VideoCodecId.SimdXorLz4;
-            if (OperatingSystem.IsWindowsVersionAtLeast(6, 2) && capture is DxgiDesktopDuplicator dxgiFallback)
+            if (OperatingSystem.IsWindowsVersionAtLeast(6, 2) && activeCapture is DxgiDesktopDuplicator dxgiFallback)
             {
                 monitorCount = (byte)Math.Clamp(dxgiFallback.MonitorCount, 1, 8);
                 activeMonitorIdx = (byte)dxgiFallback.ActiveMonitorIndex;
@@ -380,7 +582,7 @@ internal static class Program
         await control.SendAsync(PacketType.HandshakeResponse, resp, cancellationToken: sessionCts.Token).ConfigureAwait(false);
 
         var clientUdpEndPoint = new IPEndPoint(remoteIp, req.ClientUdpPort);
-        Console.WriteLine($"[Session] Streaming {streamWidth}x{streamHeight} @ {targetFps}Hz [{activeCodec}] -> {clientUdpEndPoint}");
+        Console.WriteLine($"[Session] Streaming {streamWidth}x{streamHeight} @ {targetFps}Hz [{activeCodec}, AEAD=AES-256-GCM] -> {clientUdpEndPoint}");
 
         int forceIdr = 1;
         long idrRequests = 0;
@@ -393,7 +595,7 @@ internal static class Program
         Task? clipboardTask = clipboardSync?.RunWatchLoopAsync(control, sessionCts.Token);
 
         Action<byte[]>? onCursorShape = null;
-        if (OperatingSystem.IsWindowsVersionAtLeast(6, 2) && capture is DxgiDesktopDuplicator dxgiForCursor)
+        if (OperatingSystem.IsWindowsVersionAtLeast(6, 2) && activeCapture is DxgiDesktopDuplicator dxgiForCursor)
         {
             onCursorShape = packet =>
             {
@@ -416,10 +618,11 @@ internal static class Program
         var videoTask = Task.Factory.StartNew(
             () =>
             {
-                if (OperatingSystem.IsLinux() && linuxH264Obj is WaylandH264StreamSource linuxH264Run)
+                if (activeCodec == VideoCodecId.H264 && OperatingSystem.IsLinux() && linuxH264Obj is WaylandH264StreamSource linuxH264Run)
                 {
                     RunLinuxH264Pipeline(
                         linuxH264Run,
+                        sessionKeys,
                         udpSocket,
                         clientUdpEndPoint,
                         ref forceIdr,
@@ -428,7 +631,7 @@ internal static class Program
                 }
                 else if (activeCodec == VideoCodecId.H264 &&
                     OperatingSystem.IsWindowsVersionAtLeast(6, 2) &&
-                    capture is DxgiDesktopDuplicator dxgiRun &&
+                    activeCapture is DxgiDesktopDuplicator dxgiRun &&
                     h264EncoderObj is MfH264HardwareEncoder h264Run)
                 {
                     RunGpuH264Pipeline(
@@ -437,6 +640,7 @@ internal static class Program
                         bitrateMbps,
                         injector as Win32InputInjector,
                         control,
+                        sessionKeys,
                         udpSocket,
                         clientUdpEndPoint,
                         targetFps,
@@ -447,10 +651,11 @@ internal static class Program
                         sessionCts.Token);
                     h264EncoderObj = h264Run;
                 }
-                else if (capture is not null)
+                else if (activeCapture is not null)
                 {
                     RunVideoPipeline(
-                        capture,
+                        activeCapture,
+                        sessionKeys,
                         udpSocket,
                         clientUdpEndPoint,
                         targetFps,
@@ -494,7 +699,7 @@ internal static class Program
                         break;
 
                     case PacketType.SwitchMonitor when PacketCodec.TryReadPayload<SwitchMonitorPayload>(payload, out var sm):
-                        if (OperatingSystem.IsLinux() && linuxH264Obj is WaylandH264StreamSource linuxSw)
+                        if (OperatingSystem.IsLinux() && linuxH264Obj is WaylandH264StreamSource linuxSw && activeCodec == VideoCodecId.H264)
                         {
                             if (linuxSw.SwitchMonitor(sm.MonitorIndex))
                             {
@@ -512,7 +717,7 @@ internal static class Program
                                 }, cancellationToken: sessionCts.Token);
                             }
                         }
-                        else if (OperatingSystem.IsWindowsVersionAtLeast(6, 2) && capture is DxgiDesktopDuplicator)
+                        else if (OperatingSystem.IsWindowsVersionAtLeast(6, 2) && activeCapture is DxgiDesktopDuplicator)
                         {
                             Volatile.Write(ref pendingWinMonitorSwitch, sm.MonitorIndex);
                         }
@@ -537,20 +742,31 @@ internal static class Program
         }
         finally
         {
-            if (onCursorShape is not null && OperatingSystem.IsWindowsVersionAtLeast(6, 2) && capture is DxgiDesktopDuplicator dxgiCleanup)
+            if (onCursorShape is not null && OperatingSystem.IsWindowsVersionAtLeast(6, 2) && activeCapture is DxgiDesktopDuplicator dxgiCleanup)
             {
                 dxgiCleanup.CursorShapeChanged -= onCursorShape;
             }
             sessionCts.Cancel();
-            try { await videoTask.ConfigureAwait(false); } catch { }
-            if (clipboardTask is not null) { try { await clipboardTask.ConfigureAwait(false); } catch { } }
+            try { await videoTask.ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { Trace.WriteLine($"[Session] Video worker ended with exception: {ex.Message}"); }
+
+            if (clipboardTask is not null)
+            {
+                try { await clipboardTask.ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                catch (Exception ex) { Trace.WriteLine($"[Session] Clipboard worker ended with exception: {ex.Message}"); }
+            }
+
             (h264EncoderObj as IDisposable)?.Dispose();
+            sessionOwnedCapture?.Dispose();
         }
     }
 
     [SupportedOSPlatform("linux")]
     private static void RunLinuxH264Pipeline(
         WaylandH264StreamSource source,
+        RemoteSessionKeys sessionKeys,
         Socket udpSocket,
         IPEndPoint clientUdpEndPoint,
         ref int forceIdr,
@@ -562,7 +778,7 @@ internal static class Program
         int width = source.Width;
         int height = source.Height;
         int rawFrameBytes = width * height * 4;
-        var slicer = new UdpVideoSlicer();
+        using var slicer = new UdpVideoSlicer(sessionKeys.AesKey, sessionKeys.NonceSalt);
 
         byte[] auBuf = ArrayPool<byte>.Shared.Rent(2 * 1024 * 1024);
         uint frameId = 0;
@@ -571,7 +787,6 @@ internal static class Program
         long statsFramesSent = 0;
         long statsBytesSent = 0;
 
-        // Immediately request an IDR keyframe for the newly connected client
         source.RequestKeyFrame();
 
         try
@@ -645,6 +860,7 @@ internal static class Program
         int bitrateMbps,
         Win32InputInjector? winInjector,
         TcpControlChannel control,
+        RemoteSessionKeys sessionKeys,
         Socket udpSocket,
         IPEndPoint clientUdpEndPoint,
         int targetFps,
@@ -659,7 +875,7 @@ internal static class Program
         int width = encoder.Width;
         int height = encoder.Height;
         int rawFrameBytes = width * height * 4;
-        var slicer = new UdpVideoSlicer();
+        using var slicer = new UdpVideoSlicer(sessionKeys.AesKey, sessionKeys.NonceSalt);
 
         byte[] bitstreamBuf = ArrayPool<byte>.Shared.Rent(2 * 1024 * 1024);
         uint frameId = 0;
@@ -748,8 +964,6 @@ internal static class Program
 
                 if (status != CaptureStatus.FrameCaptured)
                 {
-                    // Static Windows desktop: if an IDR keyframe was requested (initial connect, Refresh, or lost slice),
-                    // immediately re-encode the cached VRAM desktop texture instead of starving until a pixel changes.
                     if (idrRequested && capture.TryReplayLastGpuFrame(texPtr =>
                     {
                         long encStart = Stopwatch.GetTimestamp();
@@ -761,11 +975,10 @@ internal static class Program
                         encodeMs = (Stopwatch.GetTimestamp() - encStart) * 1000.0 / Stopwatch.Frequency;
                     }) && encodedBytes > 0)
                     {
-                        // Fall through to send the replayed IDR keyframe immediately
+                        // Fall through to send replayed IDR keyframe immediately.
                     }
                     else
                     {
-                        // Preserve pending IDR request until next captured frame
                         if (idrRequested) Volatile.Write(ref forceIdr, 1);
                         continue;
                     }
@@ -829,6 +1042,7 @@ internal static class Program
 
     private static void RunVideoPipeline(
         IScreenCapture capture,
+        RemoteSessionKeys sessionKeys,
         Socket udpSocket,
         IPEndPoint clientUdpEndPoint,
         int targetFps,
@@ -845,7 +1059,7 @@ internal static class Program
         int rawFrameBytes = width * height * 4;
 
         using var encoder = new SimdXorLz4Encoder();
-        var slicer = new UdpVideoSlicer();
+        using var slicer = new UdpVideoSlicer(sessionKeys.AesKey, sessionKeys.NonceSalt);
 
         byte[] frameBuffer = ArrayPool<byte>.Shared.Rent(rawFrameBytes);
         byte[] encodeBuffer = ArrayPool<byte>.Shared.Rent(encoder.GetMaxEncodedSize(width, height));
@@ -902,7 +1116,6 @@ internal static class Program
                 }
                 else if (idrRequested && hasCapturedAnyFrame)
                 {
-                    // Desktop is idle, but client requested an IDR keyframe — re-encode cached frame.
                     shouldSend = true;
                 }
 
@@ -965,7 +1178,7 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[Host H264 ERROR] {ex}");
+            Console.WriteLine($"[Host Video ERROR] {ex}");
         }
         finally
         {
@@ -974,17 +1187,20 @@ internal static class Program
         }
     }
 
-    private static void PrintUsage()
+    internal static void PrintUsage()
     {
         Console.WriteLine("Usage: Glacier.Remote.Host [options]");
+        Console.WriteLine("  --psk <secret>      Pre-shared key for TLS 1.3 + HMAC authentication (required unless --psk-file or GLACIER_REMOTE_PSK is set)");
+        Console.WriteLine("  --psk-file <path>   Read pre-shared key from a protected file (0600)");
         Console.WriteLine("  --port <port>       TCP control port (default: 47891)");
         Console.WriteLine("  --udp-port <port>   UDP video port (default: 47892)");
         Console.WriteLine("  --fps <1..240>      Target capture FPS (default: 60)");
         Console.WriteLine("  --scale <1|2>       1 = native resolution, 2 = 2x downscale (default: 1)");
-        Console.WriteLine("  --codec <h264|lz4>  Video codec (default: h264 zero-copy GPU MFT)");
+        Console.WriteLine("  --codec <h264|lz4>  Video codec (default: h264 zero-copy GPU MFT / Wayland openh264)");
         Console.WriteLine("  --bitrate <mbps>    H.264 target bitrate in Mbps (default: 16)");
         Console.WriteLine("  --monitor <index>   Monitor output index (default: 0)");
-        Console.WriteLine("  --no-input          Disable Win32 SendInput injection (safe for loopback tests)");
+        Console.WriteLine("  --no-input          Disable input injection (safe for view-only / loopback tests)");
         Console.WriteLine("  --no-discovery      Disable LAN UDP broadcast beacon");
+        Console.WriteLine("  --probe             Capture one local frame and exit (no network listener)");
     }
 }

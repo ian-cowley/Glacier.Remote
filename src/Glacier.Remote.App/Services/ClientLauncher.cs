@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Glacier.Remote.App.Models;
+using Glacier.Remote.Protocol.Security;
 
 namespace Glacier.Remote.App.Services;
 
@@ -26,6 +27,15 @@ public static class ClientLauncher
 
     public static async Task<(bool Ok, string Message)> LaunchSessionAsync(MachineEntry machine)
     {
+        string? psk = !string.IsNullOrWhiteSpace(machine.Psk)
+            ? machine.Psk.Trim()
+            : Environment.GetEnvironmentVariable(RemoteAuthCrypto.PskEnvironmentVariable);
+
+        if (string.IsNullOrWhiteSpace(psk))
+        {
+            return (false, $"Pre-shared key (PSK) is required for '{machine.Name}'. Edit machine settings to set its PSK.");
+        }
+
         if (OperatingSystem.IsWindows())
         {
             string? clientExe = FindWindowsClientBinary();
@@ -34,22 +44,29 @@ public static class ClientLauncher
                 return (false, "Glacier.Remote.Client.exe not found next to the app.");
             }
 
-            string args = $"--host {machine.Host} --port {machine.Port}";
-            if (machine.ViewOnly) args += " --view-only";
+            var psi = new ProcessStartInfo(clientExe)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardError = true,
+                WorkingDirectory = Path.GetDirectoryName(clientExe) ?? AppContext.BaseDirectory
+            };
+            psi.ArgumentList.Add("--host");
+            psi.ArgumentList.Add(machine.Host);
+            psi.ArgumentList.Add("--port");
+            psi.ArgumentList.Add(machine.Port.ToString());
+            if (machine.ViewOnly)
+            {
+                psi.ArgumentList.Add("--view-only");
+            }
+            // Pass PSK via process environment rather than CLI arguments so it is not exposed in process listings.
+            psi.Environment[RemoteAuthCrypto.PskEnvironmentVariable] = psk;
 
             return await Task.Run(async () =>
             {
-                var proc = Process.Start(new ProcessStartInfo(clientExe, args)
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardError = true,
-                    WorkingDirectory = Path.GetDirectoryName(clientExe) ?? AppContext.BaseDirectory
-                });
-
+                var proc = Process.Start(psi);
                 if (proc is not null)
                 {
-                    // Non-blocking check for immediate connection refusal so UI stays 100% responsive
                     using var cts = new CancellationTokenSource(450);
                     try
                     {
@@ -64,7 +81,7 @@ public static class ClientLauncher
                     }
                     catch (OperationCanceledException)
                     {
-                        // Process is still running — viewer window opened cleanly!
+                        // Process is still running — viewer window opened cleanly.
                     }
                 }
 
@@ -72,7 +89,7 @@ public static class ClientLauncher
             });
         }
 
-        // On Linux, open our built-in Avalonia cross-platform viewer window on the UI thread
+        // On Linux, open our built-in Avalonia cross-platform viewer window on the UI thread (SimdXorLz4)
         var viewer = new Views.CrossPlatformViewerWindow(machine);
         viewer.Show();
         return (true, $"Opened Linux viewer for '{machine.Name}' ({machine.EndpointText}).");

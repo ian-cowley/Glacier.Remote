@@ -19,6 +19,7 @@ public sealed unsafe partial class X11ShmScreenCapture : IScreenCapture
     private const int IPC_PRIVATE = 0;
     private const int IPC_CREAT = 0x0200;
     private const int IPC_RMID = 0;
+    internal const int ShmPermissions = 0x180; // 0600 owner read/write only
 
     [StructLayout(LayoutKind.Sequential)]
     private struct XShmSegmentInfo
@@ -195,7 +196,7 @@ public sealed unsafe partial class X11ShmScreenCapture : IScreenCapture
         }
 
         nuint shmSize = (nuint)_xImage->BytesPerLine * (nuint)_xImage->Height;
-        _shmInfo->ShmId = shmget(IPC_PRIVATE, shmSize, IPC_CREAT | 0x1FF /* 0777 */);
+        _shmInfo->ShmId = shmget(IPC_PRIVATE, shmSize, IPC_CREAT | ShmPermissions);
         if (_shmInfo->ShmId < 0)
         {
             Cleanup();

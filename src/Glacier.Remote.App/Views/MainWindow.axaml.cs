@@ -34,7 +34,7 @@ public sealed partial class MainWindow : Window
         LocalMachineNameText.Text = Environment.MachineName;
         LocalPlatformText.Text = OperatingSystem.IsWindows()
             ? "Windows • DXGI + NVENC / D3D11VA"
-            : "Linux • Wayland PipeWire + /dev/uinput";
+            : "Linux • Wayland PipeWire / X11-SHM + /dev/uinput";
         ConfigPathText.Text = MachineStore.MachinesFilePath;
 
         LoadSavedMachines();
@@ -42,17 +42,21 @@ public sealed partial class MainWindow : Window
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         _refreshTimer.Tick += (_, _) =>
         {
-            _ = RefreshHostServiceStatusAsync(refreshAutoStart: false);
-            _ = ProbeSavedMachinesAsync(showBusyBar: false);
+            ObserveTask(RefreshHostServiceStatusAsync(refreshAutoStart: false), "TimerHostStatus");
+            ObserveTask(ProbeSavedMachinesAsync(showBusyBar: false), "TimerProbeMachines");
         };
 
         Opened += (_, _) =>
         {
-            _ = LoadLocalIpAsync();
-            _ = RefreshHostServiceStatusAsync(refreshAutoStart: true);
-            _ = ProbeSavedMachinesAsync(showBusyBar: true);
-            _ = Task.Run(() => RunLanDiscoveryLoopAsync(_cts.Token));
+            ObserveTask(LoadLocalIpAsync(), "LoadLocalIp");
+            ObserveTask(RefreshHostServiceStatusAsync(refreshAutoStart: true), "StartupHostStatus");
+            ObserveTask(ProbeSavedMachinesAsync(showBusyBar: true), "StartupProbeMachines");
+            ObserveTask(Task.Run(() => RunLanDiscoveryLoopAsync(_cts.Token)), "LanDiscovery");
             _refreshTimer.Start();
+            if (!string.IsNullOrWhiteSpace(MachineStore.LastLoadError))
+            {
+                SetStatus(MachineStore.LastLoadError);
+            }
         };
 
         Closed += (_, _) =>
@@ -60,6 +64,46 @@ public sealed partial class MainWindow : Window
             _refreshTimer.Stop();
             _cts.Cancel();
         };
+    }
+
+    private void ObserveTask(Task task, string context)
+    {
+        _ = ObserveTaskCoreAsync(task, context);
+    }
+
+    private async Task ObserveTaskCoreAsync(Task task, string context)
+    {
+        try
+        {
+            await task;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[MainWindow] Background task '{context}' failed: {ex}");
+            Dispatcher.UIThread.Post(() => SetStatus($"Error ({context}): {ex.Message}"));
+        }
+    }
+
+    private void RunSafeUiAction(Func<Task> action, string actionName) =>
+        ObserveTask(RunSafeUiActionCoreAsync(action, actionName), actionName);
+
+    private async Task RunSafeUiActionCoreAsync(Func<Task> action, string actionName)
+    {
+        try
+        {
+            await action();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[MainWindow] UI action '{actionName}' failed: {ex}");
+            SetStatus($"Error ({actionName}): {ex.Message}");
+        }
     }
 
     private async Task LoadLocalIpAsync()
@@ -110,7 +154,7 @@ public sealed partial class MainWindow : Window
     private void PersistMachines()
     {
         var snapshot = _allSavedMachines.ToList();
-        _ = Task.Run(() => MachineStore.Save(snapshot));
+        ObserveTask(Task.Run(() => MachineStore.Save(snapshot)), "SaveMachines");
         ApplyFilter();
     }
 
@@ -198,7 +242,7 @@ public sealed partial class MainWindow : Window
             double ms = (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
             return (true, ms);
         }
-        catch
+        catch (Exception ex) when (ex is SocketException or OperationCanceledException or ArgumentException)
         {
             return (false, 0);
         }
@@ -225,9 +269,12 @@ public sealed partial class MainWindow : Window
                 }
             }
         }
-        catch (OperationCanceledException) { }
-        catch
+        catch (OperationCanceledException)
         {
+        }
+        catch (SocketException ex)
+        {
+            Trace.WriteLine($"[MainWindow] LAN discovery listener stopped ({ex.SocketErrorCode}): {ex.Message}");
         }
     }
 
@@ -288,12 +335,11 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void OnQuickConnectClick(object? sender, RoutedEventArgs e)
+    private void OnQuickConnectClick(object? sender, RoutedEventArgs e) => RunSafeUiAction(async () =>
     {
         string raw = (SearchOrQuickConnectBox.Text ?? "").Trim();
         if (string.IsNullOrWhiteSpace(raw)) return;
 
-        // If it matches a single saved machine, connect to that saved machine
         if (_filteredSavedMachines.Count == 1 && !IPAddress.TryParse(raw, out _))
         {
             await ConnectToMachineAsync(_filteredSavedMachines[0]);
@@ -311,9 +357,9 @@ public sealed partial class MainWindow : Window
 
         var adhoc = new MachineEntry { Name = host, Host = host, Port = port };
         await ConnectToMachineAsync(adhoc);
-    }
+    }, "QuickConnect");
 
-    private async void OnCopyLocalIpClick(object? sender, RoutedEventArgs e)
+    private void OnCopyLocalIpClick(object? sender, RoutedEventArgs e) => RunSafeUiAction(async () =>
     {
         string ip = LocalIpText.Text ?? "";
         if (string.IsNullOrWhiteSpace(ip)) return;
@@ -322,9 +368,9 @@ public sealed partial class MainWindow : Window
             await Clipboard.SetTextAsync(ip);
             SetStatus($"Copied local LAN IP ({ip}) to clipboard.");
         }
-    }
+    }, "CopyLocalIp");
 
-    private async void OnAddMachineClick(object? sender, RoutedEventArgs e)
+    private void OnAddMachineClick(object? sender, RoutedEventArgs e) => RunSafeUiAction(async () =>
     {
         var dialog = new MachineDialog();
         var result = await dialog.ShowDialog<MachineEntry?>(this);
@@ -333,10 +379,10 @@ public sealed partial class MainWindow : Window
         _allSavedMachines.Add(result);
         PersistMachines();
         SetStatus($"Saved machine '{result.Name}' ({result.EndpointText}).");
-        _ = ProbeSavedMachinesAsync(showBusyBar: true);
-    }
+        ObserveTask(ProbeSavedMachinesAsync(showBusyBar: true), "ProbeAfterAdd");
+    }, "AddMachine");
 
-    private async void OnEditMachineClick(object? sender, RoutedEventArgs e)
+    private void OnEditMachineClick(object? sender, RoutedEventArgs e) => RunSafeUiAction(async () =>
     {
         if (sender is not Button { Tag: MachineEntry entry }) return;
         var dialog = new MachineDialog(entry, isEdit: true);
@@ -345,8 +391,8 @@ public sealed partial class MainWindow : Window
 
         PersistMachines();
         SetStatus($"Updated '{entry.Name}'.");
-        _ = ProbeSavedMachinesAsync(showBusyBar: true);
-    }
+        ObserveTask(ProbeSavedMachinesAsync(showBusyBar: true), "ProbeAfterEdit");
+    }, "EditMachine");
 
     private void OnDeleteMachineClick(object? sender, RoutedEventArgs e)
     {
@@ -365,17 +411,17 @@ public sealed partial class MainWindow : Window
         SetStatus($"Saved discovered host '{entry.Name}' ({entry.EndpointText}).");
     }
 
-    private async void OnConnectMachineClick(object? sender, RoutedEventArgs e)
+    private void OnConnectMachineClick(object? sender, RoutedEventArgs e) => RunSafeUiAction(async () =>
     {
         if (sender is not Button { Tag: MachineEntry entry }) return;
         await ConnectToMachineAsync(entry);
-    }
+    }, "ConnectMachine");
 
-    private async void OnMachineCardDoubleTapped(object? sender, TappedEventArgs e)
+    private void OnMachineCardDoubleTapped(object? sender, TappedEventArgs e) => RunSafeUiAction(async () =>
     {
         if (sender is not Border { Tag: MachineEntry entry }) return;
         await ConnectToMachineAsync(entry);
-    }
+    }, "DoubleTapConnect");
 
     private async Task ConnectToMachineAsync(MachineEntry entry)
     {
@@ -396,7 +442,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void OnRefreshClick(object? sender, RoutedEventArgs e)
+    private void OnRefreshClick(object? sender, RoutedEventArgs e) => RunSafeUiAction(async () =>
     {
         RefreshBtn.IsEnabled = false;
         SetStatus("Probing LAN machines & host service...");
@@ -411,9 +457,9 @@ public sealed partial class MainWindow : Window
         {
             RefreshBtn.IsEnabled = true;
         }
-    }
+    }, "RefreshStatus");
 
-    private async void OnStartHostClick(object? sender, RoutedEventArgs e)
+    private void OnStartHostClick(object? sender, RoutedEventArgs e) => RunSafeUiAction(async () =>
     {
         if (_hostOpInFlight) return;
         _hostOpInFlight = true;
@@ -433,9 +479,9 @@ public sealed partial class MainWindow : Window
             HostActionProgress.IsVisible = false;
             _hostOpInFlight = false;
         }
-    }
+    }, "StartHost");
 
-    private async void OnStopHostClick(object? sender, RoutedEventArgs e)
+    private void OnStopHostClick(object? sender, RoutedEventArgs e) => RunSafeUiAction(async () =>
     {
         if (_hostOpInFlight) return;
         _hostOpInFlight = true;
@@ -455,9 +501,9 @@ public sealed partial class MainWindow : Window
             HostActionProgress.IsVisible = false;
             _hostOpInFlight = false;
         }
-    }
+    }, "StopHost");
 
-    private async void OnAutoStartToggled(object? sender, RoutedEventArgs e)
+    private void OnAutoStartToggled(object? sender, RoutedEventArgs e) => RunSafeUiAction(async () =>
     {
         if (_hostOpInFlight) return;
         _hostOpInFlight = true;
@@ -477,5 +523,5 @@ public sealed partial class MainWindow : Window
             AutoStartCheck.IsEnabled = true;
             _hostOpInFlight = false;
         }
-    }
+    }, "ToggleAutoStart");
 }

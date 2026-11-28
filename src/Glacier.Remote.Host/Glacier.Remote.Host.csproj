@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <ApplicationIcon>..\..\assets\glacier-remote.ico</ApplicationIcon>
     <Description>Glacier.Remote low-latency LAN host daemon.</Description>
@@ -14,5 +15,11 @@
     <ProjectReference Include="..\Glacier.Remote.Protocol\Glacier.Remote.Protocol.csproj" />
     <ProjectReference Include="..\Glacier.Remote.Capture.Windows\Glacier.Remote.Capture.Windows.csproj" />
     <ProjectReference Include="..\Glacier.Remote.Capture.Linux\Glacier.Remote.Capture.Linux.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>Glacier.Remote.Tests</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
 </Project>

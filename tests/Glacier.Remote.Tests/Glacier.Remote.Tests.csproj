@@ -4,15 +4,19 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
-    <PackageReference Include="xunit" Version="2.9.3" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="3.0.2" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
     <ProjectReference Include="..\..\src\Glacier.Remote.Protocol\Glacier.Remote.Protocol.csproj" />
     <ProjectReference Include="..\..\src\Glacier.Remote.Capture.Windows\Glacier.Remote.Capture.Windows.csproj" />
     <ProjectReference Include="..\..\src\Glacier.Remote.Capture.Linux\Glacier.Remote.Capture.Linux.csproj" />
+    <ProjectReference Include="..\..\src\Glacier.Remote.Host\Glacier.Remote.Host.csproj" />
+    <ProjectReference Include="..\..\src\Glacier.Remote.Client\Glacier.Remote.Client.csproj" />
+    <ProjectReference Include="..\..\src\Glacier.Remote.App\Glacier.Remote.App.csproj" />
   </ItemGroup>
 </Project>
