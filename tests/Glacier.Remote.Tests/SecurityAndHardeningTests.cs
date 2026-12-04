@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
@@ -7,6 +8,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using Glacier.Remote.App.Models;
 using Glacier.Remote.App.Services;
 using Glacier.Remote.Capture.Linux;
@@ -310,10 +312,15 @@ public sealed class SecurityAndHardeningTests
             Assert.Equal(secret, RemoteSecretStore.Decrypt(nativeCipher));
 
             // Deterministic decoded-byte tampering across header magic, nonce, GCM tag, and ciphertext tail
-            const string gcmPrefix = "GCM2:";
+            const string gcmPrefix = "GCM3:";
             Assert.StartsWith(gcmPrefix, cipher, StringComparison.Ordinal);
             byte[] raw = Convert.FromBase64String(cipher[gcmPrefix.Length..]);
-            int[] tamperOffsets = [0, 4, 16, raw.Length - 1];
+            Assert.Equal((byte)'G', raw[0]);
+            Assert.Equal((byte)'L', raw[1]);
+            Assert.Equal((byte)'R', raw[2]);
+            Assert.Equal(0x03, raw[3]);
+
+            int[] tamperOffsets = [0, 3, 4, 16, raw.Length - 1];
             foreach (int offset in tamperOffsets)
             {
                 byte[] mutated = (byte[])raw.Clone();
@@ -323,11 +330,36 @@ public sealed class SecurityAndHardeningTests
                     RemoteSecretStore.DecryptWithKeyFile(tamperedCipher, tempDir));
             }
 
+            // Read-only V2 ("GCM2:" / "GLR\x02") backward compatibility
+            byte[] key = File.ReadAllBytes(Path.Combine(tempDir, "local.key"));
+            byte[] v2Nonce = RandomNumberGenerator.GetBytes(12);
+            byte[] v2Tag = new byte[16];
+            byte[] v2Plain = Encoding.UTF8.GetBytes(secret);
+            byte[] v2Ct = new byte[v2Plain.Length];
+            using (var aes = new AesGcm(key, 16))
+            {
+                aes.Encrypt(v2Nonce, v2Plain, v2Ct, v2Tag);
+            }
+            byte[] v2Blob = [.. new byte[] { (byte)'G', (byte)'L', (byte)'R', 0x02 }, .. v2Nonce, .. v2Tag, .. v2Ct];
+            string v2Cipher = "GCM2:" + Convert.ToBase64String(v2Blob);
+            Assert.Equal(secret, RemoteSecretStore.DecryptWithKeyFile(v2Cipher, tempDir));
+
+            // Prefixless Base64 and mismatched prefix/magic fail closed
+            Assert.ThrowsAny<CryptographicException>(() =>
+                RemoteSecretStore.DecryptWithKeyFile(Convert.ToBase64String(raw), tempDir));
+            Assert.ThrowsAny<CryptographicException>(() =>
+                RemoteSecretStore.DecryptWithKeyFile("GCM2:" + Convert.ToBase64String(raw), tempDir));
+
             // Truncated payload and invalid Base64 both fail closed with CryptographicException
             Assert.ThrowsAny<CryptographicException>(() =>
                 RemoteSecretStore.DecryptWithKeyFile(gcmPrefix + Convert.ToBase64String(raw[..16]), tempDir));
             Assert.ThrowsAny<CryptographicException>(() =>
                 RemoteSecretStore.DecryptWithKeyFile(gcmPrefix + "!!!invalid-base64!!!", tempDir));
+
+            // Corrupt local.key length is rejected rather than silently overwritten
+            File.WriteAllBytes(Path.Combine(tempDir, "local.key"), new byte[16]);
+            Assert.ThrowsAny<CryptographicException>(() =>
+                RemoteSecretStore.DecryptWithKeyFile(cipher, tempDir));
         }
         finally
         {
@@ -722,6 +754,125 @@ public sealed class SecurityAndHardeningTests
             Assert.DoesNotContain(forbiddenInterpreter, text, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain(forbiddenGstCli, text, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain(forbiddenDllImport, text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void ProtocolV3_Argon2idProductionFloor_EnforcedAndSalted()
+    {
+        const string psk = "glacier-remote-v3-argon2id-test";
+        byte[] salt1 = RandomNumberGenerator.GetBytes(RemoteAuthCrypto.PskSaltSize);
+        byte[] salt2 = RandomNumberGenerator.GetBytes(RemoteAuthCrypto.PskSaltSize);
+
+        byte[] k1 = RemoteAuthCrypto.DerivePskRootKey(psk, salt1);
+        byte[] k1Again = RemoteAuthCrypto.DerivePskRootKey(psk, salt1);
+        byte[] k2 = RemoteAuthCrypto.DerivePskRootKey(psk, salt2);
+        byte[] kDefault = RemoteAuthCrypto.DerivePskRootKey(psk);
+
+        Assert.Equal(32, k1.Length);
+        Assert.Equal(k1, k1Again);
+        Assert.NotEqual(k1, k2);
+        Assert.NotEqual(k1, kDefault);
+
+        // Weak Argon2id parameters rejected by default
+        var weakOpts = new RemoteAuthOptions { Argon2idIterations = 1, Argon2idMemoryKb = 64, Argon2idParallelism = 1 };
+        Assert.Throws<ArgumentOutOfRangeException>(() => RemoteAuthCrypto.DerivePskRootKey(psk, salt1, weakOpts));
+
+        // Explicit test-only opt-in succeeds
+        weakOpts.AllowUnsafeWeakArgon2idForTesting = true;
+        byte[] weakKey = RemoteAuthCrypto.DerivePskRootKey(psk, salt1, weakOpts);
+        Assert.Equal(32, weakKey.Length);
+        Assert.NotEqual(k1, weakKey);
+    }
+
+    [Fact]
+    public async Task ProtocolV3_DowngradeToV1OrV2_And_BadFlags_AreRejected()
+    {
+        using X509Certificate2 cert = RemoteAuthCrypto.CreateEphemeralServerCertificate();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        // 1. Rogue server sends legacy v2 36-byte AuthChallenge -> rejected immediately by ReceiveExactRawAsync
+        var srvTask = Task.Run(async () =>
+        {
+            Socket s = await listener.AcceptSocketAsync(cts.Token);
+            (SslStream ssl, _) = await RemoteAuthCrypto.AuthenticateServerTlsAsync(s, cert, cts.Token);
+            await using var ctrl = new TcpControlChannel(ssl, s);
+            byte[] legacyChallenge = new byte[36];
+            BinaryPrimitives.WriteUInt16LittleEndian(legacyChallenge.AsSpan(0, 2), 1);
+            await ctrl.SendRawAsync(PacketType.AuthChallenge, legacyChallenge, cancellationToken: cts.Token);
+        }, cts.Token);
+
+        var cliSock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await cliSock.ConnectAsync(IPAddress.Loopback, port, cts.Token);
+        (SslStream cSsl, byte[] rxHash) = await RemoteAuthCrypto.AuthenticateClientTlsAsync(cliSock, cts.Token);
+        await using (var cCtrl = new TcpControlChannel(cSsl, cliSock))
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                RemoteAuthCrypto.PerformClientAuthAsync(cCtrl, rxHash, "shared-secret", cts.Token));
+        }
+        await srvTask;
+
+        // 2. Rogue server sends v3-sized AuthChallenge with Version=2 (or non-zero Flags) -> rejected
+        var srvDowngrade = Task.Run(async () =>
+        {
+            Socket s = await listener.AcceptSocketAsync(cts.Token);
+            (SslStream ssl, _) = await RemoteAuthCrypto.AuthenticateServerTlsAsync(s, cert, cts.Token);
+            await using var ctrl = new TcpControlChannel(ssl, s);
+            byte[] fakeChallenge = new byte[RemoteAuthCrypto.AuthChallengeV3Size];
+            BinaryPrimitives.WriteUInt16LittleEndian(fakeChallenge.AsSpan(0, 2), 2);
+            await ctrl.SendRawAsync(PacketType.AuthChallenge, fakeChallenge, cancellationToken: cts.Token);
+        }, cts.Token);
+
+        var cliSock2 = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await cliSock2.ConnectAsync(IPAddress.Loopback, port, cts.Token);
+        (SslStream cSsl2, byte[] rxHash2) = await RemoteAuthCrypto.AuthenticateClientTlsAsync(cliSock2, cts.Token);
+        await using (var cCtrl2 = new TcpControlChannel(cSsl2, cliSock2))
+        {
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                RemoteAuthCrypto.PerformClientAuthAsync(cCtrl2, rxHash2, "shared-secret", cts.Token));
+        }
+        await srvDowngrade;
+    }
+
+    [Fact]
+    public async Task ProtocolV3_RemoteHostAuthContext_ReuseAcrossMultipleSessions()
+    {
+        const string psk = "host-boot-precomputed-argon2id-psk";
+        using RemoteHostAuthContext hostAuth = RemoteAuthCrypto.CreateHostAuthContext(psk);
+        using X509Certificate2 cert = RemoteAuthCrypto.CreateEphemeralServerCertificate();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        byte[]? firstAesKey = null;
+        for (int i = 0; i < 2; i++)
+        {
+            var srvTask = Task.Run(async () =>
+            {
+                Socket s = await listener.AcceptSocketAsync(cts.Token);
+                (SslStream ssl, byte[] hash) = await RemoteAuthCrypto.AuthenticateServerTlsAsync(s, cert, cts.Token);
+                await using var ctrl = new TcpControlChannel(ssl, s);
+                using RemoteSessionKeys keys = await RemoteAuthCrypto.PerformServerAuthAsync(ctrl, hash, hostAuth, cts.Token);
+                return (keys.AesKey.ToArray(), keys.NonceSalt.ToArray());
+            }, cts.Token);
+
+            var cli = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            await cli.ConnectAsync(IPAddress.Loopback, port, cts.Token);
+            (SslStream cSsl, byte[] rxHash) = await RemoteAuthCrypto.AuthenticateClientTlsAsync(cli, cts.Token);
+            await using var cCtrl = new TcpControlChannel(cSsl, cli);
+            using RemoteSessionKeys cKeys = await RemoteAuthCrypto.PerformClientAuthAsync(cCtrl, rxHash, psk, cts.Token);
+
+            var (sAes, sSalt) = await srvTask;
+            Assert.Equal(sAes, cKeys.AesKey.ToArray());
+            Assert.Equal(sSalt, cKeys.NonceSalt.ToArray());
+            if (firstAesKey is null)
+                firstAesKey = sAes;
+            else
+                Assert.NotEqual(firstAesKey, sAes); // Fresh ephemeral PQ KEM + nonces -> distinct session keys
         }
     }
 

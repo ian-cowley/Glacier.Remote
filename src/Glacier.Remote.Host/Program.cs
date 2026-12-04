@@ -225,9 +225,10 @@ internal static class Program
 
         using X509Certificate2 serverCert = RemoteAuthCrypto.CreateEphemeralServerCertificate();
         byte[] serverCertSha256 = RemoteAuthCrypto.ComputeCertificateSha256(serverCert);
+        using RemoteHostAuthContext hostAuth = RemoteAuthCrypto.CreateHostAuthContext(psk!);
 
         Console.WriteLine($"  Target FPS   : {targetFps}");
-        Console.WriteLine($"  Control TCP  : 0.0.0.0:{controlPort} (TLS 1.3 + Cert-Bound PSK, 3s handshake timeout)");
+        Console.WriteLine($"  Control TCP  : 0.0.0.0:{controlPort} (TLS 1.3 + Hybrid PQC ML-KEM-1024+HQC-256 + Argon2id PSK, {RemoteAuthCrypto.DefaultHandshakeTimeout.TotalSeconds:0}s handshake timeout)");
         Console.WriteLine($"  Video UDP    : 0.0.0.0:{videoPort} (AES-256-GCM AEAD, MTU={ProtocolConstants.MaxUdpDatagramBytes}B)");
         Console.WriteLine($"  Input Inject : {(injector is not null ? (isWindows ? "ENABLED (Win32 SendInput)" : "ENABLED (/dev/uinput)") : "DISABLED")}");
         Console.WriteLine($"  LAN Beacon   : {(enableDiscovery ? $"UDP :{ProtocolConstants.DefaultDiscoveryPort}" : "DISABLED")}");
@@ -294,7 +295,7 @@ internal static class Program
                             (ushort)videoPort,
                             serverCert,
                             serverCertSha256,
-                            psk!,
+                            hostAuth,
                             activeSessionGate,
                             capture,
                             linuxH264Obj,
@@ -346,7 +347,7 @@ internal static class Program
         ushort hostUdpPort,
         X509Certificate2 serverCert,
         byte[] serverCertSha256,
-        string psk,
+        RemoteHostAuthContext hostAuth,
         SemaphoreSlim activeSessionGate,
         IScreenCapture? capture,
         object? linuxH264Obj,
@@ -386,7 +387,7 @@ internal static class Program
                 sessionKeys = await RemoteAuthCrypto.PerformServerAuthAsync(
                     control,
                     certHash.Length == 32 ? certHash : serverCertSha256,
-                    psk,
+                    hostAuth,
                     handshakeCts.Token).ConfigureAwait(false);
 
                 (_, req) = await control.ReceiveExactAsync<HandshakeRequestPayload>(

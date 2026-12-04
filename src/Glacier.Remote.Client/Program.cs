@@ -105,7 +105,7 @@ internal static class Program
         udpSocket.Bind(new IPEndPoint(IPAddress.Any, 0));
         ushort localUdpPort = (ushort)((IPEndPoint)udpSocket.LocalEndPoint!).Port;
 
-        Console.WriteLine($"[Client] Connecting TLS 1.3 + PSK control to {targetIp}:{controlPort} (local UDP :{localUdpPort})...");
+        Console.WriteLine($"[Client] Connecting TLS 1.3 + Hybrid PQC + PSK control to {targetIp}:{controlPort} (local UDP :{localUdpPort})...");
         var tcpSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
 
         TcpControlChannel? control = null;

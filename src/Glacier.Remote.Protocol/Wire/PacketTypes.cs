@@ -6,6 +6,7 @@ public static class ProtocolConstants
 {
     public const byte Magic = 0x47; // 'G'
     public const ushort Version = 1;
+    public const ushort AuthProtocolVersion = 3;
     public const int DefaultDiscoveryPort = 47890;
     public const int DefaultControlPort = 47891;
     public const int DefaultVideoPort = 47892;
@@ -99,28 +100,6 @@ public struct PacketHeader
     public ushort PayloadLength;
     public uint SequenceNumber;
     public long TimestampTicks;
-}
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public unsafe struct AuthChallengePayload
-{
-    public ushort Version;
-    public ushort Flags;
-    public fixed byte ServerNonce[32];
-}
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public unsafe struct AuthProofPayload
-{
-    public fixed byte ClientNonce[32];
-    public fixed byte ClientHmac[32];
-}
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public unsafe struct AuthResultPayload
-{
-    public byte Accepted;
-    public fixed byte ServerHmac[32];
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]

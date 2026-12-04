@@ -219,6 +219,69 @@ public sealed class TcpControlChannel : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Reads a variable-length control packet with pre-allocation header validation.
+    /// Rejects invalid magic, unexpected type, or out-of-range <c>PayloadLength</c> immediately once
+    /// the 16-byte <see cref="PacketHeader"/> arrives (before waiting for or allocating the payload body).
+    /// </summary>
+    public async ValueTask<(PacketHeader Header, byte[] Payload)> ReceiveExactRawAsync(
+        PacketType expectedType,
+        int minPayloadBytes,
+        int maxPayloadBytes,
+        CancellationToken cancellationToken = default)
+    {
+        if (minPayloadBytes < 0)
+            throw new ArgumentOutOfRangeException(nameof(minPayloadBytes));
+        if (maxPayloadBytes < minPayloadBytes || maxPayloadBytes > ushort.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(maxPayloadBytes));
+
+        int headerSize = Unsafe.SizeOf<PacketHeader>();
+
+        while (true)
+        {
+            ReadResult result = await _reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            ReadOnlySequence<byte> buffer = result.Buffer;
+
+            if (buffer.Length >= headerSize)
+            {
+                PacketHeader header = ReadHeader(buffer, headerSize);
+                if (header.Magic != ProtocolConstants.Magic)
+                {
+                    _reader.AdvanceTo(buffer.Start);
+                    throw new InvalidDataException($"Invalid packet magic 0x{header.Magic:X2}.");
+                }
+
+                if (header.Type != expectedType || header.PayloadLength < minPayloadBytes || header.PayloadLength > maxPayloadBytes)
+                {
+                    _reader.AdvanceTo(buffer.Start);
+                    throw new InvalidDataException(
+                        $"Expected {expectedType} ([{minPayloadBytes}..{maxPayloadBytes}] B), got {header.Type} ({header.PayloadLength} B).");
+                }
+
+                int frameSize = headerSize + header.PayloadLength;
+                if (buffer.Length >= frameSize)
+                {
+                    byte[] payload = new byte[header.PayloadLength];
+                    if (header.PayloadLength > 0)
+                    {
+                        buffer.Slice(headerSize, header.PayloadLength).CopyTo(payload);
+                    }
+
+                    _reader.AdvanceTo(buffer.GetPosition(frameSize));
+                    return (header, payload);
+                }
+            }
+
+            if (result.IsCompleted)
+            {
+                _reader.AdvanceTo(buffer.End);
+                throw new EndOfStreamException("Control channel closed before expected packet arrived.");
+            }
+
+            _reader.AdvanceTo(buffer.Start, buffer.End);
+        }
+    }
+
     private static PacketHeader ReadHeader(in ReadOnlySequence<byte> buffer, int headerSize)
     {
         if (buffer.FirstSpan.Length >= headerSize)

@@ -11,5 +11,9 @@
 
   <ItemGroup>
     <PackageReference Include="K4os.Compression.LZ4" />
+    <ProjectReference Include="..\..\..\Glacier.Codec\src\Glacier.Codec\Glacier.Codec.csproj"
+                      Condition="Exists('..\..\..\Glacier.Codec\src\Glacier.Codec\Glacier.Codec.csproj')" />
+    <PackageReference Include="Glacier.Codec"
+                      Condition="!Exists('..\..\..\Glacier.Codec\src\Glacier.Codec\Glacier.Codec.csproj')" />
   </ItemGroup>
 </Project>
