@@ -48,8 +48,8 @@ dotnet run --project src/Glacier.Remote.App -c Release
 
 - **Hardware-Accelerated Windows Pipeline (`Glacier.Remote.Host`, `Glacier.Remote.Client`):** Capture desktops via DXGI 1.2 Desktop Duplication, encode via GPU H.264 MFT (NVENC, AMD VCN, QuickSync) or `SimdXorLz4` fallback, and present frames with `D3D11VA` + `IDXGISwapChain1` tearing support, hardware cursor streaming, multi-monitor switching, and Win32 clipboard sync.
 - **Native Linux Capture & Input (`Glacier.Remote.Capture.Linux`):** Capture Wayland desktops through pure C# `org.freedesktop.portal.ScreenCast` D-Bus calls (`Tmds.DBus.Protocol`) and in-process GStreamer 1.0 (`pipewiresrc` -> `openh264enc` or raw `BGRA`), fall back to `0600` X11 MIT-SHM (`XShmGetImage`), inject events via split `/dev/uinput` virtual pointer/keyboard devices, and sync clipboards via `wl-copy` / `xclip`.
-- **Desktop Manager App (`Glacier.Remote.App`):** Manage saved machines, encrypt stored PSKs (DPAPI on Windows, `0600` AES-256-GCM keyfiles on Linux), discover LAN hosts over UDP `:47890`, and start/stop Windows User Services or Linux `systemd --user` daemons.
-- **Authenticated Encrypted Transport:** Secure control channels (`TCP :47891`) with TLS 1.3 + certificate-bound HMAC-SHA256 PSK auth (`3s` timeout) and authenticate every video UDP slice (`UDP :47892`) with AES-256-GCM AEAD and a 256-packet sliding anti-replay window.
+- **Desktop Manager App (`Glacier.Remote.App`):** Manage saved machines, encrypt stored PSKs (`RemoteSecretStore` V3: Windows DPAPI on Windows, `"GCM3:"` / `GLR\x03` AAD-bound AES-256-GCM with atomic `0600` `local.key` creation on Linux), discover LAN hosts over UDP `:47890`, and start/stop Windows User Services or Linux `systemd --user` daemons.
+- **Post-Quantum Authenticated Transport (`RemoteAuthCrypto` v3):** Secure control channels (`TCP :47891`) with TLS 1.3 + ephemeral `HybridKem.MlKem1024Hqc256` (`ML-KEM-1024` + `HQC-256`) + RFC 9106 `Argon2id` PSK (`RemoteHostAuthContext`, `5s` timeout) + BLAKE3 transcript binding, and authenticate every video UDP slice (`UDP :47892`) with `SecureMemory`-backed `RemoteSessionKeys` (AES-256-GCM AEAD) and a 256-packet sliding anti-replay window.
 
 ---
 
@@ -64,7 +64,9 @@ dotnet run --project src/Glacier.Remote.App -c Release
 ## Documentation
 
 - [User Manual](docs/manual.md) — Complete CLI flags for `Host` and `Client`, `Glacier.Remote.App` usage, Linux setup notes, and service integration
-- [Architecture](docs/architecture.md) — Control/video wire protocol, TLS 1.3 + PSK + AES-256-GCM AEAD security model, codecs, and capture backends
+- [Architecture](docs/architecture.md) — Control/video wire protocol, Protocol v3 (`ML-KEM-1024+HQC-256` + `Argon2id`) & AES-256-GCM AEAD security model, codecs, and capture backends
+- [Security Protocol v3 Spec](docs/security-protocol.md) — Exact Protocol v3 handshake wire layout, transcript derivation, and `RemoteSecretStore` V3 specification
+- [Changelog](CHANGELOG.md) — Release and protocol history
 - [Security Policy](SECURITY.md) — Cryptographic guarantees and vulnerability reporting
 - [Accessibility](ACCESSIBILITY.md) — Accessibility statement and keyboard/UI notes
 

@@ -12,6 +12,8 @@ All live network sessions require a pre-shared key resolved by `RemoteAuthCrypto
 2. CLI `--psk-file <path>` (read trimmed secret from a local file; use `chmod 0600` on Linux)
 3. `GLACIER_REMOTE_PSK` environment variable
 
+Protocol v3 (`RemoteAuthCrypto.AuthProtocolVersion == 3`) derives a 256-bit PSK root key with RFC 9106 `Argon2id` (`RemoteAuthOptions`: `t=3`, `m=64 MiB`, `p=4` production floor) and pairs it with ephemeral `HybridKem.MlKem1024Hqc256` inside TLS 1.3 within `DefaultHandshakeTimeout` (`5s`). `Glacier.Remote.Host` precomputes `RemoteHostAuthContext` once at startup so incoming TCP handshakes do not trigger per-connection 64 MiB Argon2id allocations.
+
 ---
 
 ## 2. Headless Host (`Glacier.Remote.Host`)
@@ -22,7 +24,7 @@ Glacier.Remote.Host [options]
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
-| `--psk <secret>` | — | Pre-shared key for TLS 1.3 + cert-bound HMAC auth |
+| `--psk <secret>` | — | Pre-shared key for Protocol v3 (`ML-KEM-1024+HQC-256` + `Argon2id`) auth inside TLS 1.3 |
 | `--psk-file <path>` | — | Read pre-shared key from file |
 | `--port <port>` | `47891` | TCP control listener port |
 | `--udp-port <port>` | `47892` | UDP video stream port |
@@ -59,7 +61,7 @@ Requires Windows 8+ (`windows6.2`) for `D3D11SwapChainRenderer` and `MfH264Hardw
 
 ## 4. Cross-Platform Desktop Manager & Viewer (`Glacier.Remote.App`)
 
-- **Machine Store (`MachineStore`):** Persists saved connection profiles and encrypts PSKs using Windows DPAPI (`ProtectedData`) on Windows or an owner-only `0600` AES-256-GCM keyfile on Linux.
+- **Machine Store (`MachineStore` & `RemoteSecretStore` V3):** Persists saved connection profiles and encrypts PSKs using Windows DPAPI (`CryptProtectData`, prefix `"DPAPI:"`) on Windows or `"GCM3:"` (`GLR\x03` header magic bound as AES-256-GCM AAD) with atomic race-free `0600` `local.key` creation on Linux (retaining read-only `"GCM2:"` compatibility).
 - **LAN Discovery (`LanDiscovery`):** Listens on UDP `:47890` for reachable hosts advertising IP, control/UDP ports, desktop resolution, and platform.
 - **Built-in Viewer (`CrossPlatformViewerWindow`):** Decodes `SimdXorLz4` streams directly on Windows and Linux Avalonia desktops (configure the host with `--codec lz4` or let negotiation fall back). On Windows targeting H.264 GPU streams, `Glacier.Remote.App` launches `Glacier.Remote.Client`.
 - **Service Control (`HostServiceManager`):** Installs/starts/stops Windows User Services or Linux `systemd --user` background units cleanly without shell scripts holding plaintext secrets in logs.
