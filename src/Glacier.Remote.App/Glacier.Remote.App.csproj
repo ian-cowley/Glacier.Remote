@@ -10,7 +10,8 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\glacier-remote.ico</ApplicationIcon>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
-    <Description>Glacier.Remote professional cross-platform desktop manager (Windows &amp; Linux) built with Avalonia UI.</Description>
+    <Company>Glacier Software</Company>
+    <Description>Glacier.Remote cross-platform LAN remote desktop manager (Windows &amp; Linux) built on .NET 10+ and Avalonia UI.</Description>
   </PropertyGroup>
 
   <ItemGroup>

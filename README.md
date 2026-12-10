@@ -1,15 +1,14 @@
-<p align="center">
-  <img src="assets/glacier-remote.png" alt="Glacier.Remote" width="128" />
-</p>
+![Glacier.Remote Banner](assets/banner.jpg)
 
 # Glacier.Remote
 
 [![CI](https://github.com/ian-cowley/Glacier.Remote/actions/workflows/ci.yml/badge.svg)](https://github.com/ian-cowley/Glacier.Remote/actions/workflows/ci.yml)
-[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet)](https://dotnet.microsoft.com/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![.NET 10+](https://img.shields.io/badge/.NET-10%2B-512bd4.svg)](https://dotnet.microsoft.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-0891b2.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-0EA5E9)](#platform--compatibility)
+[![Website](https://img.shields.io/badge/Website-glaciersoftware.dev-06b6d4.svg)](https://glaciersoftware.dev/)
 
-`Glacier.Remote` is a peer-to-peer LAN remote desktop engine for .NET 10 across Windows and Linux machines, built without cloud accounts, brokers, or external relay servers.
+`Glacier.Remote` is a peer-to-peer LAN remote desktop engine for .NET 10+ across Windows and Linux machines, built without cloud accounts, brokers, or external relay servers.
 
 ---
 

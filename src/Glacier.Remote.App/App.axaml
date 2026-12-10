@@ -5,48 +5,49 @@
   <Application.Styles>
     <FluentTheme />
     <Style Selector="Button.primary">
-      <Setter Property="Background" Value="#0EA5E9" />
-      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="Background" Value="#06B6D4" />
+      <Setter Property="Foreground" Value="#06131A" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="CornerRadius" Value="8" />
       <Setter Property="Padding" Value="14,8" />
     </Style>
     <Style Selector="Button.primary:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#38BDF8" />
+      <Setter Property="Background" Value="#22D3EE" />
+      <Setter Property="Foreground" Value="#06131A" />
     </Style>
     <Style Selector="Button.secondary">
-      <Setter Property="Background" Value="#1E293B" />
-      <Setter Property="Foreground" Value="#E2E8F0" />
-      <Setter Property="BorderBrush" Value="#334155" />
+      <Setter Property="Background" Value="#1E2028" />
+      <Setter Property="Foreground" Value="#E5E7EB" />
+      <Setter Property="BorderBrush" Value="#2B2F3A" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="8" />
       <Setter Property="Padding" Value="12,7" />
     </Style>
     <Style Selector="Button.secondary:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#334155" />
+      <Setter Property="Background" Value="#252832" />
     </Style>
     <Style Selector="Button.danger">
-      <Setter Property="Background" Value="#3F151D" />
+      <Setter Property="Background" Value="#2D1519" />
       <Setter Property="Foreground" Value="#FCA5A5" />
-      <Setter Property="BorderBrush" Value="#7F1D1D" />
+      <Setter Property="BorderBrush" Value="#EF4444" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="8" />
       <Setter Property="Padding" Value="12,7" />
     </Style>
     <Style Selector="Button.danger:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#7F1D1D" />
+      <Setter Property="Background" Value="#DC2626" />
       <Setter Property="Foreground" Value="#FFFFFF" />
     </Style>
     <Style Selector="Button.success">
-      <Setter Property="Background" Value="#14532D" />
-      <Setter Property="Foreground" Value="#86EFAC" />
-      <Setter Property="BorderBrush" Value="#166534" />
+      <Setter Property="Background" Value="#0F2D24" />
+      <Setter Property="Foreground" Value="#6EE7B7" />
+      <Setter Property="BorderBrush" Value="#10B981" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="8" />
       <Setter Property="Padding" Value="12,7" />
     </Style>
     <Style Selector="Button.success:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#16A34A" />
+      <Setter Property="Background" Value="#059669" />
       <Setter Property="Foreground" Value="#FFFFFF" />
     </Style>
   </Application.Styles>

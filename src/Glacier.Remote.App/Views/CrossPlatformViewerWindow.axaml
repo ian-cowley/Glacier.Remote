@@ -3,9 +3,9 @@
         x:Class="Glacier.Remote.App.Views.CrossPlatformViewerWindow"
         Width="1280" Height="760"
         Icon="avares://Glacier.Remote.App/Assets/glacier-remote.ico"
-        Background="#000000"
+        Background="#0F1014"
         Title="Glacier.Remote Viewer">
-  <Grid Background="#000000">
+  <Grid Background="#0F1014">
     <Image x:Name="FrameImage"
            Stretch="Fill"
            PointerMoved="OnPointerMoved"
@@ -16,7 +16,7 @@
                Text="Connecting..."
                HorizontalAlignment="Center"
                VerticalAlignment="Center"
-               Foreground="#94A3B8"
+               Foreground="#8B93A3"
                FontSize="16" />
   </Grid>
 </Window>
