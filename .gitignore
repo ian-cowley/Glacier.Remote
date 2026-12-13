@@ -40,3 +40,9 @@ machines.json
 *.suo
 .DS_Store
 Thumbs.db
+
+# Test & Benchmark Results
+[Tt]est[Rr]esults/
+BenchmarkDotNet.Artifacts/
+*.cobertura.xml
+*.trx

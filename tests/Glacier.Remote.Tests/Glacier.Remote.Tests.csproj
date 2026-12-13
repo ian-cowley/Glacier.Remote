@@ -9,9 +9,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="coverlet.collector" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="Avalonia.Headless" />
+    <PackageReference Include="Avalonia.Headless.XUnit" />
     <ProjectReference Include="..\..\src\Glacier.Remote.Protocol\Glacier.Remote.Protocol.csproj" />
     <ProjectReference Include="..\..\src\Glacier.Remote.Capture.Windows\Glacier.Remote.Capture.Windows.csproj" />
     <ProjectReference Include="..\..\src\Glacier.Remote.Capture.Linux\Glacier.Remote.Capture.Linux.csproj" />

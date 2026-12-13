@@ -27,37 +27,37 @@ public sealed class MachineEntry : INotifyPropertyChanged
     public string Name
     {
         get => _name;
-        set { if (_name != value) { _name = value; OnPropertyChanged(); } }
+        set { string v = value ?? ""; if (_name != v) { _name = v; OnPropertyChanged(); } }
     }
 
     public string Host
     {
         get => _host;
-        set { if (_host != value) { _host = value; OnPropertyChanged(); OnPropertyChanged(nameof(EndpointText)); } }
+        set { string v = value ?? ""; if (_host != v) { _host = v; OnPropertyChanged(); OnPropertyChanged(nameof(EndpointText)); OnPropertyChanged(nameof(SubtitleText)); } }
     }
 
     public int Port
     {
         get => _port;
-        set { if (_port != value) { _port = value; OnPropertyChanged(); OnPropertyChanged(nameof(EndpointText)); } }
+        set { if (_port != value) { _port = value; OnPropertyChanged(); OnPropertyChanged(nameof(EndpointText)); OnPropertyChanged(nameof(SubtitleText)); } }
     }
 
     public string Platform
     {
         get => _platform;
-        set { if (_platform != value) { _platform = value; OnPropertyChanged(); } }
+        set { string v = value ?? ""; if (_platform != v) { _platform = v; OnPropertyChanged(); OnPropertyChanged(nameof(SubtitleText)); } }
     }
 
     public bool ViewOnly
     {
         get => _viewOnly;
-        set { if (_viewOnly != value) { _viewOnly = value; OnPropertyChanged(); OnPropertyChanged(nameof(ModeBadge)); } }
+        set { if (_viewOnly != value) { _viewOnly = value; OnPropertyChanged(); OnPropertyChanged(nameof(ModeBadge)); OnPropertyChanged(nameof(SubtitleText)); } }
     }
 
     public string Notes
     {
         get => _notes;
-        set { if (_notes != value) { _notes = value; OnPropertyChanged(); } }
+        set { string v = value ?? ""; if (_notes != v) { _notes = v; OnPropertyChanged(); } }
     }
 
     public string EncryptedPsk { get; set; } = "";

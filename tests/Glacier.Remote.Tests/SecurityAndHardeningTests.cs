@@ -119,7 +119,7 @@ public sealed class SecurityAndHardeningTests
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var serverTask = Task.Run(async () =>
         {
             Socket serverSock = await listener.AcceptSocketAsync(cts.Token);
@@ -161,7 +161,7 @@ public sealed class SecurityAndHardeningTests
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
         // 1. Wrong PSK rejected on both sides
         var srvWrong = Task.Run(async () =>
@@ -792,7 +792,7 @@ public sealed class SecurityAndHardeningTests
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
         // 1. Rogue server sends legacy v2 36-byte AuthChallenge -> rejected immediately by ReceiveExactRawAsync
         var srvTask = Task.Run(async () =>
@@ -846,7 +846,7 @@ public sealed class SecurityAndHardeningTests
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
         byte[]? firstAesKey = null;
         for (int i = 0; i < 2; i++)

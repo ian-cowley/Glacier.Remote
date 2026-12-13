@@ -7,6 +7,7 @@
         WindowStartupLocation="CenterScreen"
         Icon="avares://Glacier.Remote.App/Assets/glacier-remote.ico"
         Background="#0F1014"
+        AutomationProperties.AutomationId="MainWindow.Window"
         Title="Glacier.Remote — LAN Remote Desktop">
 
   <Grid ColumnDefinitions="285,*">
@@ -50,8 +51,11 @@
               <TextBlock x:Name="LocalPlatformText" Text="Windows • D3D11VA + NVENC" FontSize="11" Foreground="#9CA3AF" />
               <Border Background="#0F1014" BorderBrush="#232630" BorderThickness="1" CornerRadius="7" Padding="9,6" Margin="0,4,0,0">
                 <DockPanel>
-                  <Button DockPanel.Dock="Right" Classes="secondary" Padding="7,3" FontSize="11"
-                          ToolTip.Tip="Copy LAN IP to clipboard" Click="OnCopyLocalIpClick">
+                  <Button x:Name="CopyLocalIpBtn" DockPanel.Dock="Right" Classes="secondary" Padding="7,3" FontSize="11"
+                          ToolTip.Tip="Copy LAN IP to clipboard"
+                          AutomationProperties.Name="Copy LAN IP to clipboard"
+                          AutomationProperties.AutomationId="MainWindow.CopyLocalIpBtn"
+                          Click="OnCopyLocalIpClick">
                     <PathIcon Width="12" Height="12"
                               Data="M16 1H4C2.9 1 2 1.9 2 3V17H4V3H16V1ZM19 5H8C6.9 5 6 5.9 6 7V21C6 22.1 6.9 23 8 23H19C20.1 23 21 22.1 21 21V7C21 5.9 20.1 5 19 5ZM19 21H8V7H19V21Z" />
                   </Button>
@@ -82,14 +86,22 @@
 
             <Grid ColumnDefinitions="*,8,*">
               <Button x:Name="StartHostBtn" Classes="success" HorizontalAlignment="Stretch"
-                      HorizontalContentAlignment="Center" Click="OnStartHostClick">
+                      HorizontalContentAlignment="Center"
+                      ToolTip.Tip="Start local Glacier.Remote.Host service"
+                      AutomationProperties.Name="Start Host Service"
+                      AutomationProperties.AutomationId="MainWindow.StartHostBtn"
+                      Click="OnStartHostClick">
                 <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                   <PathIcon Width="11" Height="11" Data="M8 5V19L19 12L8 5Z" />
                   <TextBlock Text="Start" VerticalAlignment="Center" />
                 </StackPanel>
               </Button>
               <Button x:Name="StopHostBtn" Grid.Column="2" Classes="danger" HorizontalAlignment="Stretch"
-                      HorizontalContentAlignment="Center" Click="OnStopHostClick">
+                      HorizontalContentAlignment="Center"
+                      ToolTip.Tip="Stop local Glacier.Remote.Host service"
+                      AutomationProperties.Name="Stop Host Service"
+                      AutomationProperties.AutomationId="MainWindow.StopHostBtn"
+                      Click="OnStopHostClick">
                 <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                   <PathIcon Width="10" Height="10" Data="M6 6H18V18H6V6Z" />
                   <TextBlock Text="Stop" VerticalAlignment="Center" />
@@ -98,7 +110,11 @@
             </Grid>
 
             <CheckBox x:Name="AutoStartCheck" Content="Auto-start on login" FontSize="12"
-                      Foreground="#E5E7EB" Click="OnAutoStartToggled" />
+                      Foreground="#E5E7EB"
+                      ToolTip.Tip="Start Glacier.Remote.Host automatically on login"
+                      AutomationProperties.Name="Auto-start host service on login"
+                      AutomationProperties.AutomationId="MainWindow.AutoStartCheck"
+                      Click="OnAutoStartToggled" />
           </StackPanel>
         </Border>
       </Grid>
@@ -114,13 +130,19 @@
             <TextBlock Text="Zero-copy hardware H.264, multi-monitor switching &amp; clipboard sync" FontSize="12" Foreground="#9CA3AF" />
           </StackPanel>
           <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-            <Button x:Name="RefreshBtn" Classes="secondary" Click="OnRefreshClick" ToolTip.Tip="Re-probe online status and latency">
+            <Button x:Name="RefreshBtn" Classes="secondary" Click="OnRefreshClick"
+                    ToolTip.Tip="Re-probe online status and latency (F5)"
+                    AutomationProperties.Name="Refresh machine status"
+                    AutomationProperties.AutomationId="MainWindow.RefreshBtn">
               <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
                 <PathIcon Width="13" Height="13" Data="M17.65 6.35A7.958 7.958 0 0 0 12 4C7.58 4 4.01 7.58 4.01 12S7.58 20 12 20C15.73 20 18.84 17.45 19.73 14H17.65C16.83 16.33 14.61 18 12 18C8.69 18 6 15.31 6 12S8.69 6 12 6C13.66 6 15.14 6.69 16.22 7.78L13 11H20V4L17.65 6.35Z" />
                 <TextBlock Text="Refresh" VerticalAlignment="Center" />
               </StackPanel>
             </Button>
-            <Button Classes="primary" Click="OnAddMachineClick">
+            <Button x:Name="AddMachineBtn" Classes="primary" Click="OnAddMachineClick"
+                    ToolTip.Tip="Add a new saved remote machine"
+                    AutomationProperties.Name="Add Machine"
+                    AutomationProperties.AutomationId="MainWindow.AddMachineBtn">
               <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
                 <PathIcon Width="12" Height="12" Data="M19 13H13V19H11V13H5V11H11V5H13V11H19V13Z" />
                 <TextBlock Text="Add Machine" VerticalAlignment="Center" />
@@ -141,9 +163,15 @@
           <Grid ColumnDefinitions="*,10,Auto">
             <TextBox x:Name="SearchOrQuickConnectBox"
                      Watermark="Filter saved machines, or enter any LAN IP (e.g. 192.168.1.200) and press Enter to Quick Connect..."
+                     ToolTip.Tip="Filter saved machines or enter host[:port] to Quick Connect (Ctrl+F)"
+                     AutomationProperties.Name="Filter saved machines or Quick Connect"
+                     AutomationProperties.AutomationId="MainWindow.SearchOrQuickConnectBox"
                      TextChanged="OnSearchTextChanged"
                      KeyDown="OnQuickConnectKeyDown" />
-            <Button Grid.Column="2" Classes="secondary" Click="OnQuickConnectClick" ToolTip.Tip="Connect directly to the typed IP/hostname">
+            <Button x:Name="QuickConnectBtn" Grid.Column="2" Classes="secondary" Click="OnQuickConnectClick"
+                    ToolTip.Tip="Connect directly to the typed IP/hostname"
+                    AutomationProperties.Name="Quick Connect"
+                    AutomationProperties.AutomationId="MainWindow.QuickConnectBtn">
               <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                 <PathIcon Width="13" Height="13" Data="M10 17L15 12L10 7V17ZM4 5H6V19H4V5ZM18 5H20V19H18V5Z" />
                 <TextBlock Text="Quick Connect" VerticalAlignment="Center" />
@@ -180,16 +208,22 @@
                       </StackPanel>
 
                       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <Button Classes="primary" Tag="{Binding}" IsEnabled="{Binding CanConnect}" Click="OnConnectMachineClick">
+                        <Button Classes="primary" Tag="{Binding}" IsEnabled="{Binding CanConnect}" Click="OnConnectMachineClick"
+                                ToolTip.Tip="Connect to this machine"
+                                AutomationProperties.Name="Connect to machine">
                           <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
                             <PathIcon Width="13" Height="13" Data="M21 3H3C1.9 3 1 3.9 1 5V17C1 18.1 1.9 19 3 19H8V21H16V19H21C22.1 19 23 18.1 23 17V5C23 3.9 22.1 3 21 3ZM21 17H3V5H21V17Z" />
                             <TextBlock Text="{Binding ConnectButtonText}" VerticalAlignment="Center" />
                           </StackPanel>
                         </Button>
-                        <Button Classes="secondary" Tag="{Binding}" Click="OnEditMachineClick" ToolTip.Tip="Edit machine">
+                        <Button Classes="secondary" Tag="{Binding}" Click="OnEditMachineClick"
+                                ToolTip.Tip="Edit machine"
+                                AutomationProperties.Name="Edit machine">
                           <PathIcon Width="13" Height="13" Data="M3 17.25V21H6.75L17.81 9.94L14.06 6.19L3 17.25ZM20.71 7.04C21.1 6.65 21.1 6.02 20.71 5.63L18.37 3.29C17.98 2.9 17.35 2.9 16.96 3.29L15.13 5.12L18.88 8.87L20.71 7.04Z" />
                         </Button>
-                        <Button Classes="danger" Tag="{Binding}" Click="OnDeleteMachineClick" ToolTip.Tip="Delete machine">
+                        <Button Classes="danger" Tag="{Binding}" Click="OnDeleteMachineClick"
+                                ToolTip.Tip="Delete machine"
+                                AutomationProperties.Name="Delete machine">
                           <PathIcon Width="13" Height="13" Data="M6 19C6 20.1 6.9 21 8 21H16C17.1 21 18 20.1 18 19V7H6V19ZM19 4H15.5L14.5 3H9.5L8.5 4H5V6H19V4Z" />
                         </Button>
                       </StackPanel>
@@ -226,8 +260,12 @@
                       </StackPanel>
 
                       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <Button Classes="secondary" Content="+ Save" Tag="{Binding}" Click="OnSaveDiscoveredClick" />
-                        <Button Classes="primary" Content="Connect" Tag="{Binding}" Click="OnConnectMachineClick" />
+                        <Button Classes="secondary" Content="+ Save" Tag="{Binding}" Click="OnSaveDiscoveredClick"
+                                ToolTip.Tip="Save discovered LAN host"
+                                AutomationProperties.Name="Save discovered machine" />
+                        <Button Classes="primary" Content="Connect" Tag="{Binding}" Click="OnConnectMachineClick"
+                                ToolTip.Tip="Connect to discovered LAN host"
+                                AutomationProperties.Name="Connect to discovered machine" />
                       </StackPanel>
                     </Grid>
                   </Border>

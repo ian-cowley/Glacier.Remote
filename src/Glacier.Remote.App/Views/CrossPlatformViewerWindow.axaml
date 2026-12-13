@@ -4,10 +4,13 @@
         Width="1280" Height="760"
         Icon="avares://Glacier.Remote.App/Assets/glacier-remote.ico"
         Background="#0F1014"
+        AutomationProperties.AutomationId="ViewerWindow.Window"
         Title="Glacier.Remote Viewer">
   <Grid Background="#0F1014">
     <Image x:Name="FrameImage"
            Stretch="Fill"
+           AutomationProperties.Name="Remote desktop video surface"
+           AutomationProperties.AutomationId="ViewerWindow.FrameImage"
            PointerMoved="OnPointerMoved"
            PointerPressed="OnPointerPressed"
            PointerReleased="OnPointerReleased"
@@ -17,6 +20,8 @@
                HorizontalAlignment="Center"
                VerticalAlignment="Center"
                Foreground="#8B93A3"
-               FontSize="16" />
+               FontSize="16"
+               AutomationProperties.Name="Viewer connection status"
+               AutomationProperties.AutomationId="ViewerWindow.StatusOverlay" />
   </Grid>
 </Window>

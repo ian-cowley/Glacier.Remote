@@ -19,11 +19,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Avalonia" VersionOverride="11.2.6" />
-    <PackageReference Include="Avalonia.Desktop" VersionOverride="11.2.6" />
-    <PackageReference Include="Avalonia.Themes.Fluent" VersionOverride="11.2.6" />
-    <PackageReference Include="Avalonia.Fonts.Inter" VersionOverride="11.2.6" />
-    <!-- Pins Avalonia.FreeDesktop 11.2.6 transitive Tmds.DBus.Protocol from 0.20.0 to 0.21.3 (NU1903 / GHSA-xrw6-gwf8-vvr9) -->
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+    <PackageReference Include="Avalonia.Fonts.Inter" />
+    <!-- Pins Avalonia.FreeDesktop transitive Tmds.DBus.Protocol from 0.20.0 to 0.21.3 (NU1903 / GHSA-xrw6-gwf8-vvr9) -->
     <PackageReference Include="Tmds.DBus.Protocol" />
   </ItemGroup>
 

@@ -23,6 +23,7 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherTimer _refreshTimer;
     private int _busyDepth;
     private bool _hostOpInFlight;
+    private volatile bool _closed;
 
     public MainWindow()
     {
@@ -61,9 +62,32 @@ public sealed partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
+            _closed = true;
             _refreshTimer.Stop();
             _cts.Cancel();
         };
+
+        KeyDown += OnWindowKeyDown;
+    }
+
+    private void OnWindowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.F && (e.KeyModifiers & KeyModifiers.Control) != 0)
+        {
+            SearchOrQuickConnectBox.Focus();
+            SearchOrQuickConnectBox.SelectAll();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.F5)
+        {
+            OnRefreshClick(sender, e);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && !string.IsNullOrEmpty(SearchOrQuickConnectBox.Text))
+        {
+            SearchOrQuickConnectBox.Text = "";
+            e.Handled = true;
+        }
     }
 
     private void ObserveTask(Task task, string context)
@@ -109,7 +133,10 @@ public sealed partial class MainWindow : Window
     private async Task LoadLocalIpAsync()
     {
         string ip = await Task.Run(HostServiceManager.GetLocalLanIp);
-        Dispatcher.UIThread.Post(() => LocalIpText.Text = ip);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_closed) LocalIpText.Text = ip;
+        });
     }
 
     private void BeginGlobalBusy()
@@ -124,7 +151,7 @@ public sealed partial class MainWindow : Window
         GlobalBusyBar.IsVisible = _busyDepth > 0;
     }
 
-    private void LoadSavedMachines()
+    internal void LoadSavedMachines()
     {
         _allSavedMachines.Clear();
         _allSavedMachines.AddRange(MachineStore.Load());
@@ -160,6 +187,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdateCounters()
     {
+        if (_closed) return;
         SavedCountText.Text = _allSavedMachines.Count.ToString();
         OnlineCountText.Text = _allSavedMachines.Count(m => m.IsOnline).ToString();
         EmptySavedHint.IsVisible = _filteredSavedMachines.Count == 0;
@@ -169,19 +197,21 @@ public sealed partial class MainWindow : Window
 
     private void SetStatus(string msg)
     {
+        if (_closed) return;
         StatusFooterText.Text = $"[{DateTime.Now:HH:mm:ss}] {msg}";
     }
 
     private async Task RefreshHostServiceStatusAsync(bool refreshAutoStart)
     {
-        if (_hostOpInFlight) return;
+        if (_hostOpInFlight || _closed) return;
 
         var st = await HostServiceManager.GetStatusAsync(refreshAutoStart);
         ApplyHostStatusToUi(st);
     }
 
-    private void ApplyHostStatusToUi(HostServiceStatus st)
+    internal void ApplyHostStatusToUi(HostServiceStatus st)
     {
+        if (_closed) return;
         HostBackendText.Text = st.BackendLabel;
         AutoStartCheck.IsChecked = st.IsAutoStartEnabled;
 
@@ -203,7 +233,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task ProbeSavedMachinesAsync(bool showBusyBar)
+    internal async Task ProbeSavedMachinesAsync(bool showBusyBar)
     {
         var snapshot = _allSavedMachines.ToList();
         if (snapshot.Count == 0) return;
@@ -278,7 +308,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void HandleDiscoveredHost(DiscoveredHost host)
+    internal void HandleDiscoveredHost(DiscoveredHost host)
     {
         string ip = host.Address.ToString();
         string res = $"{host.Width}x{host.Height}";
@@ -349,10 +379,22 @@ public sealed partial class MainWindow : Window
         string host = raw;
         int port = ProtocolConstants.DefaultControlPort;
         int colon = raw.LastIndexOf(':');
-        if (colon > 0 && int.TryParse(raw[(colon + 1)..], out int parsedPort))
+        if (colon >= 0)
         {
-            host = raw[..colon];
+            string portPart = raw[(colon + 1)..];
+            if (!int.TryParse(portPart, out int parsedPort) || parsedPort < 1 || parsedPort > 65535)
+            {
+                SetStatus("Error: Invalid TCP port in Quick Connect target (must be 1..65535).");
+                return;
+            }
+            host = raw[..colon].Trim();
             port = parsedPort;
+        }
+
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            SetStatus("Error: Host address is required for Quick Connect.");
+            return;
         }
 
         var adhoc = new MachineEntry { Name = host, Host = host, Port = port };
@@ -376,9 +418,11 @@ public sealed partial class MainWindow : Window
         var result = await dialog.ShowDialog<MachineEntry?>(this);
         if (result is null) return;
 
-        _allSavedMachines.Add(result);
+        bool inserted = MachineStore.Upsert(_allSavedMachines, result);
         PersistMachines();
-        SetStatus($"Saved machine '{result.Name}' ({result.EndpointText}).");
+        SetStatus(inserted
+            ? $"Saved machine '{result.Name}' ({result.EndpointText})."
+            : $"Updated existing machine '{result.Name}' ({result.EndpointText}).");
         ObserveTask(ProbeSavedMachinesAsync(showBusyBar: true), "ProbeAfterAdd");
     }, "AddMachine");
 
@@ -397,7 +441,10 @@ public sealed partial class MainWindow : Window
     private void OnDeleteMachineClick(object? sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: MachineEntry entry }) return;
-        _allSavedMachines.Remove(entry);
+        if (!MachineStore.RemoveById(_allSavedMachines, entry.Id))
+        {
+            _allSavedMachines.Remove(entry);
+        }
         PersistMachines();
         SetStatus($"Removed '{entry.Name}'.");
     }
@@ -406,7 +453,7 @@ public sealed partial class MainWindow : Window
     {
         if (sender is not Button { Tag: MachineEntry entry }) return;
         _discoveredMachines.Remove(entry);
-        _allSavedMachines.Add(entry);
+        MachineStore.Upsert(_allSavedMachines, entry);
         PersistMachines();
         SetStatus($"Saved discovered host '{entry.Name}' ({entry.EndpointText}).");
     }

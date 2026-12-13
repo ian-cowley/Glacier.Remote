@@ -27,6 +27,18 @@ public static class ClientLauncher
 
     public static async Task<(bool Ok, string Message)> LaunchSessionAsync(MachineEntry machine)
     {
+        ArgumentNullException.ThrowIfNull(machine);
+
+        if (string.IsNullOrWhiteSpace(machine.Host))
+        {
+            return (false, $"Host address is required for '{machine.Name}'.");
+        }
+
+        if (machine.Port < 1 || machine.Port > 65535)
+        {
+            return (false, $"Invalid TCP port {machine.Port} for '{machine.Name}'.");
+        }
+
         string? psk = !string.IsNullOrWhiteSpace(machine.Psk)
             ? machine.Psk.Trim()
             : Environment.GetEnvironmentVariable(RemoteAuthCrypto.PskEnvironmentVariable);
@@ -64,7 +76,7 @@ public static class ClientLauncher
 
             return await Task.Run(async () =>
             {
-                var proc = Process.Start(psi);
+                using var proc = Process.Start(psi);
                 if (proc is not null)
                 {
                     using var cts = new CancellationTokenSource(450);

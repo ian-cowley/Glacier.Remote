@@ -449,12 +449,22 @@ public sealed partial class CrossPlatformViewerWindow : Window
         if (_machine.ViewOnly || _control is null) return;
         SendControlFireAndForget(_control.SendAsync(PacketType.MouseWheel, new MouseWheelPayload
         {
-            DeltaX = (short)(e.Delta.X * 120),
-            DeltaY = (short)(e.Delta.Y * 120)
+            DeltaX = (short)Math.Clamp(e.Delta.X * 120.0, short.MinValue, short.MaxValue),
+            DeltaY = (short)Math.Clamp(e.Delta.Y * 120.0, short.MinValue, short.MaxValue)
         }));
     }
 
-    private void OnViewerKeyDown(object? sender, KeyEventArgs e) => SendKey(e.Key, isDown: true);
+    private void OnViewerKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_control is null && e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            Close();
+            return;
+        }
+        SendKey(e.Key, isDown: true);
+    }
+
     private void OnViewerKeyUp(object? sender, KeyEventArgs e) => SendKey(e.Key, isDown: false);
 
     private void SendKey(Key key, bool isDown)
@@ -470,7 +480,7 @@ public sealed partial class CrossPlatformViewerWindow : Window
         }));
     }
 
-    private static (ushort ScanCode, bool Extended) MapAvaloniaKeyToScanCode(Key key) => key switch
+    internal static (ushort ScanCode, bool Extended) MapAvaloniaKeyToScanCode(Key key) => key switch
     {
         Key.Escape => (0x01, false),
         Key.D1 => (0x02, false), Key.D2 => (0x03, false), Key.D3 => (0x04, false), Key.D4 => (0x05, false),

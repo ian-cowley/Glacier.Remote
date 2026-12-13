@@ -31,6 +31,7 @@ public static class HostServiceManager
 
     internal static string EnsureLocalHostPskFileAt(string pskFilePath)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pskFilePath);
         if (File.Exists(pskFilePath))
         {
             string existing = File.ReadAllText(pskFilePath).Trim();
@@ -172,6 +173,8 @@ public static class HostServiceManager
 
     public static async Task<(bool Ok, string Message)> StartAsync(int fps = 60, int bitrateMbps = 16)
     {
+        fps = Math.Clamp(fps, 1, 240);
+        bitrateMbps = Math.Clamp(bitrateMbps, 2, 100);
         string? binary = FindHostBinary();
         if (binary is null)
         {
@@ -212,7 +215,7 @@ public static class HostServiceManager
             psi.ArgumentList.Add("--psk-file");
             psi.ArgumentList.Add(pskFile);
 
-            Process.Start(psi);
+            using var proc = Process.Start(psi);
             await Task.Delay(350);
             return IsHostProcessRunning()
                 ? (true, $"Started Glacier.Remote.Host ({fps} FPS, {bitrateMbps} Mbps, PSK file: {pskFile}).")
@@ -313,6 +316,12 @@ public static class HostServiceManager
         int bitrateMbps,
         string pskFilePath)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(hostBinaryPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(pskFilePath);
+        fps = Math.Clamp(fps, 1, 240);
+        bitrateMbps = Math.Clamp(bitrateMbps, 2, 100);
+
         string taskCommand = $"\"{hostBinaryPath}\" --fps {fps} --bitrate {bitrateMbps} --psk-file \"{pskFilePath}\"";
         return
         [
@@ -374,13 +383,30 @@ public static class HostServiceManager
         string systemdDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             ".config", "systemd", "user");
+        EnsureLinuxSystemdUnitAt(systemdDir, hostBinaryPath, fps, bitrateMbps, resolvedPskFile, runDaemonReload: true);
+    }
+
+    internal static string EnsureLinuxSystemdUnitAt(
+        string systemdDir,
+        string hostBinaryPath,
+        int fps = 60,
+        int bitrateMbps = 6,
+        string? pskFilePath = null,
+        bool runDaemonReload = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(systemdDir);
+        string resolvedPskFile = pskFilePath ?? EnsureLocalHostPskFile();
         Directory.CreateDirectory(systemdDir);
 
         string unitPath = Path.Combine(systemdDir, LinuxServiceName);
-        string unitContent = BuildLinuxSystemdUnitContent(hostBinaryPath, fps, bitrateMbps, resolvedPskFile);
+        string unitContent = BuildLinuxSystemdUnitContent(hostBinaryPath, Math.Clamp(fps, 1, 240), Math.Clamp(bitrateMbps, 2, 100), resolvedPskFile);
 
         File.WriteAllText(unitPath, unitContent);
-        RunCommandExitCode("systemctl", "--user", "daemon-reload");
+        if (runDaemonReload)
+        {
+            RunCommandExitCode("systemctl", "--user", "daemon-reload");
+        }
+        return unitPath;
     }
 
     private static bool IsHostProcessRunning()

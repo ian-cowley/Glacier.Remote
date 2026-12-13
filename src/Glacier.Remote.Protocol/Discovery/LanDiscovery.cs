@@ -28,8 +28,18 @@ public static class DiscoveryCodec
         string hostName)
     {
         int headerSize = Unsafe.SizeOf<DiscoveryBeaconHeader>();
-        int maxNameBytes = Math.Min(64, destination.Length - headerSize);
-        int nameBytes = Encoding.UTF8.GetBytes(hostName.AsSpan(), destination.Slice(headerSize, maxNameBytes));
+        int maxNameBytes = Math.Clamp(destination.Length - headerSize, 0, 64);
+        int nameBytes = 0;
+        if (maxNameBytes > 0 && !string.IsNullOrEmpty(hostName))
+        {
+            Encoding.UTF8.GetEncoder().Convert(
+                hostName.AsSpan(),
+                destination.Slice(headerSize, maxNameBytes),
+                flush: true,
+                out _,
+                out nameBytes,
+                out _);
+        }
 
         var header = new DiscoveryBeaconHeader
         {

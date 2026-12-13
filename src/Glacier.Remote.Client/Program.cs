@@ -449,7 +449,7 @@ internal static class Program
         }, cancellationToken: ct);
     }
 
-    private static void PrintUsage()
+    internal static void PrintUsage()
     {
         Console.WriteLine("Usage: Glacier.Remote.Client [options]");
         Console.WriteLine("  --host <ip|name>    Host IP/hostname (omit to auto-discover on LAN)");
