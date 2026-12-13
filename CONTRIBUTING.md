@@ -27,6 +27,6 @@ dotnet test Glacier.Remote.slnx -c Release
 
 ## Pull Requests
 
-1. Ensure `dotnet build Glacier.Remote.slnx -c Release` succeeds with **0 errors**.
-2. Ensure all tests in `Glacier.Remote.Tests` pass.
+1. Verify `dotnet build Glacier.Remote.slnx -c Release` succeeds with **0 errors**.
+2. Confirm all tests in `Glacier.Remote.Tests` pass.
 3. Never commit secrets, certificates (`.pfx`/`.cer`), or build artifacts (`dist/`, `bin/`, `obj/`).

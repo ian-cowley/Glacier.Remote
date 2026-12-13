@@ -27,4 +27,4 @@ If you discover a security vulnerability in `Glacier.Remote` (for example, a wir
 
 1. **Please do not open a public GitHub issue** with exploit details.
 2. Use **GitHub Private Vulnerability Reporting** under the **Security** tab of this repository to submit a confidential report.
-3. Include reproduction steps, affected platform/OS, and any suggested mitigation. We will acknowledge reports promptly and coordinate a fix prior to public disclosure.
+3. Include reproduction steps, affected platform/OS, and any suggested mitigation. We will acknowledge reports promptly and coordinate a fix before public disclosure.
