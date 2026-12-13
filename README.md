@@ -63,8 +63,8 @@ dotnet run --project src/Glacier.Remote.App -c Release
 
 - [Glacier.Codec](https://github.com/ian-cowley/Glacier.Codec) — Supplies `HybridKem.MlKem1024Hqc256`, `Argon2id`, BLAKE3, AES-GCM, `SecureMemory`, and LZ4
 - [Glacier.Shield](https://github.com/ian-cowley/Glacier.Shield) — Validates TLS and SSH post-quantum readiness across infrastructure
-- [Glacier.Windowing](https://github.com/ian-cowley/Glacier.Windowing) — Cross-platform native windowing and swapchain management
-- [Glacier.E2E.Tests](https://github.com/ian-cowley/Glacier.E2E.Tests) — Tests Protocol v3 contracts in `EcosystemTier4SecurityAppsE2ETests`
+- [Glacier.Desktop](https://github.com/ian-cowley/Glacier.Desktop) — Retained-mode GPU UI engine and cross-platform surface abstractions
+- [Glacier.Showcase](https://github.com/ian-cowley/Glacier.Showcase) — Mission Control dashboard exercising Glacier transport and telemetry libraries
 
 ## Credits & Support
 
