@@ -27,4 +27,4 @@ updates:
       - dependency-name: "Avalonia*"
         versions: [">= 11.2.0"]
       - dependency-name: "Tmds.DBus.Protocol"
-        versions: [">= 0.90.0"]
+        versions: [">= 0.22.0"]
