@@ -26,3 +26,5 @@ updates:
     ignore:
       - dependency-name: "Avalonia*"
         update-types: ["version-update:semver-major"]
+      - dependency-name: "Tmds.DBus.Protocol"
+        versions: [">= 0.90.0"]
