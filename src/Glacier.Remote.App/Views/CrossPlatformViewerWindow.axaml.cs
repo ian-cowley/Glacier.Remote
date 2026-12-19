@@ -149,7 +149,8 @@ public sealed partial class CrossPlatformViewerWindow : Window
 
             int currentW = hs.Width;
             int currentH = hs.Height;
-            _frameSwap.Resize(currentW * currentH * 4);
+            int initFrameBytes = ValidateAndComputeFrameBytes(currentW, currentH);
+            _frameSwap.Resize(initFrameBytes);
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
@@ -177,9 +178,9 @@ public sealed partial class CrossPlatformViewerWindow : Window
                         }
                         else if (hdr.Type == PacketType.MonitorSwitched && PacketCodec.TryReadPayload<MonitorSwitchedPayload>(payload, out var sw))
                         {
-                            if (sw.Width > 0 && sw.Height > 0)
+                            if (TryComputeFrameBytes(sw.Width, sw.Height, out int swBytes))
                             {
-                                _frameSwap.Resize(sw.Width * sw.Height * 4);
+                                _frameSwap.Resize(swBytes);
                                 Dispatcher.UIThread.Post(() =>
                                 {
                                     if (_closed) return;
@@ -230,7 +231,7 @@ public sealed partial class CrossPlatformViewerWindow : Window
 
             using var decoder = new SimdXorLz4Decoder();
             byte[] dgBuf = new byte[2048];
-            byte[] decodeBuf = new byte[currentW * currentH * 4];
+            byte[] decodeBuf = new byte[initFrameBytes];
             EndPoint remoteEp = new IPEndPoint(IPAddress.Any, 0);
             udpSocket.ReceiveTimeout = 500;
 
@@ -264,12 +265,20 @@ public sealed partial class CrossPlatformViewerWindow : Window
                     break;
                 }
 
+                if (remoteEp is IPEndPoint senderEp && !senderEp.Address.Equals(targetIp))
+                {
+                    continue;
+                }
+
                 bytesInWin += n;
                 var st = reassembler.ProcessDatagram(dgBuf.AsSpan(0, n), out var frame);
                 if (st == ReassembleStatus.FrameComplete)
                 {
                     lastFrameId = frame.FrameId;
-                    int needed = frame.Width * frame.Height * 4;
+                    if (!TryComputeFrameBytes(frame.Width, frame.Height, out int needed))
+                    {
+                        continue;
+                    }
                     if (decodeBuf.Length < needed)
                     {
                         decodeBuf = new byte[needed];
@@ -349,6 +358,33 @@ public sealed partial class CrossPlatformViewerWindow : Window
             }
             FrameImage.InvalidateVisual();
         });
+    }
+
+    private const int MaxFrameDimension = 16384;
+
+    private static bool TryComputeFrameBytes(int width, int height, out int bytes)
+    {
+        bytes = 0;
+        if (width <= 0 || height <= 0 || width > MaxFrameDimension || height > MaxFrameDimension)
+        {
+            return false;
+        }
+        long total = (long)width * height * 4L;
+        if (total > Array.MaxLength)
+        {
+            return false;
+        }
+        bytes = (int)total;
+        return true;
+    }
+
+    private static int ValidateAndComputeFrameBytes(int width, int height)
+    {
+        if (!TryComputeFrameBytes(width, height, out int bytes))
+        {
+            throw new InvalidDataException($"Invalid remote frame dimensions: {width}x{height}.");
+        }
+        return bytes;
     }
 
     private void ShowOverlay(string message)
