@@ -93,10 +93,24 @@ internal sealed unsafe class Win32ViewerWindow : IDisposable
 
     public void NotifyMonitorSwitched(int activeIndex, int monitorCount, int newWidth, int newHeight)
     {
+        if (newWidth <= 0 || newHeight <= 0 || newWidth > 16384 || newHeight > 16384)
+        {
+            return;
+        }
+        long bytes64 = (long)newWidth * newHeight * 4L;
+        if (bytes64 > Array.MaxLength)
+        {
+            return;
+        }
         _activeMonitorIndex = activeIndex;
         _monitorCount = Math.Max(1, monitorCount);
-        _videoWidth = newWidth;
-        _videoHeight = newHeight;
+        lock (_frameLock)
+        {
+            _videoWidth = newWidth;
+            _videoHeight = newHeight;
+            _gdiPresentBuffer = new byte[(int)bytes64];
+            _hasFrame = false;
+        }
         Volatile.Read(ref _d3dRenderer)?.UpdateVideoSize(newWidth, newHeight);
         if (_hwnd != HWND.NULL)
         {
@@ -125,7 +139,19 @@ internal sealed unsafe class Win32ViewerWindow : IDisposable
 
         lock (_frameLock)
         {
-            _gdiPresentBuffer ??= new byte[_videoWidth * _videoHeight * 4];
+            if (_gdiPresentBuffer is null)
+            {
+                if (_videoWidth <= 0 || _videoHeight <= 0 || _videoWidth > 16384 || _videoHeight > 16384)
+                {
+                    return;
+                }
+                long bytes64 = checked((long)_videoWidth * _videoHeight * 4L);
+                if (bytes64 > Array.MaxLength)
+                {
+                    return;
+                }
+                _gdiPresentBuffer = new byte[(int)bytes64];
+            }
             if (bgraFrame.Length >= _gdiPresentBuffer.Length)
             {
                 bgraFrame.Slice(0, _gdiPresentBuffer.Length).CopyTo(_gdiPresentBuffer);
@@ -660,6 +686,16 @@ internal sealed unsafe class Win32ViewerWindow : IDisposable
             if (header.ShapeType == CursorShapeType.Monochrome)
             {
                 // DXGI monochrome shape is double-height (top=AND mask, bottom=XOR mask, 1bpp)
+                if (header.Width <= 0 || header.Height <= 0 || header.Width > 512 || header.Height > 512)
+                {
+                    return HCURSOR.NULL;
+                }
+                long stride = ((long)header.Width + 7L) / 8L;
+                long requiredBytes = checked(stride * header.Height * 2L);
+                if (pixels.Length < requiredBytes)
+                {
+                    return HCURSOR.NULL;
+                }
                 fixed (byte* pBits = pixels)
                 {
                     hbmMask = CreateBitmap(header.Width, header.Height, 1, 1, pBits);

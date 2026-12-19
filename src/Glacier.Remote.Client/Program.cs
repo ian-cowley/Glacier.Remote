@@ -295,9 +295,18 @@ internal static class Program
                 }
             }
 
+            if (handshake.Width <= 0 || handshake.Height <= 0 || handshake.Width > 16384 || handshake.Height > 16384)
+            {
+                throw new InvalidDataException($"Invalid handshake frame dimensions: {handshake.Width}x{handshake.Height}.");
+            }
+            long frameBytes64 = checked((long)handshake.Width * handshake.Height * 4L);
+            if (frameBytes64 > Array.MaxLength)
+            {
+                throw new InvalidDataException($"Handshake frame buffer ({frameBytes64} bytes) exceeds supported limit.");
+            }
             byte[] datagramBuf = new byte[2048];
             byte[]? cpuFrameBuffer = handshake.Codec == VideoCodecId.SimdXorLz4
-                ? new byte[handshake.Width * handshake.Height * 4]
+                ? new byte[(int)frameBytes64]
                 : null;
             EndPoint remoteEp = new IPEndPoint(IPAddress.Any, 0);
 
@@ -332,6 +341,10 @@ internal static class Program
                     {
                         if (cts.IsCancellationRequested) break;
                         received = 0;
+                    }
+                    if (received > 0 && remoteEp is IPEndPoint senderEp && !senderEp.Address.Equals(targetIp))
+                    {
+                        continue;
                     }
 
                     if (received > 0)
