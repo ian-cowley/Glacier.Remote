@@ -25,7 +25,7 @@ public sealed class AppModelsAndServicesTests
         Assert.True(entry.CanConnect);
 
         entry.Name = "Lab Desktop";
-        entry.Host = "192.168.1.42";
+        entry.Host = "192.0.2.42";
         entry.Port = 47900;
         entry.Platform = "Windows";
         entry.ViewOnly = true;
@@ -45,11 +45,11 @@ public sealed class AppModelsAndServicesTests
         Assert.Contains(nameof(MachineEntry.ConnectButtonText), changed);
         Assert.Contains(nameof(MachineEntry.CanConnect), changed);
 
-        Assert.Equal("192.168.1.42:47900", entry.EndpointText);
+        Assert.Equal("192.0.2.42:47900", entry.EndpointText);
         Assert.Equal("View-Only", entry.ModeBadge);
         Assert.Equal("#22C55E", entry.StatusColor);
         Assert.Equal("Online \u2022 2.5 ms", entry.StatusText);
-        Assert.Equal("192.168.1.42:47900  \u2022  Windows  \u2022  2560x1440  \u2022  View-Only", entry.SubtitleText);
+        Assert.Equal("192.0.2.42:47900  \u2022  Windows  \u2022  2560x1440  \u2022  View-Only", entry.SubtitleText);
         Assert.Equal("Connecting...", entry.ConnectButtonText);
         Assert.False(entry.CanConnect);
         Assert.Equal("my-secret-psk", entry.Psk);
@@ -58,7 +58,7 @@ public sealed class AppModelsAndServicesTests
         entry.LatencyMs = null;
         entry.Resolution = "";
         Assert.Equal("Online", entry.StatusText);
-        Assert.Equal("192.168.1.42:47900  \u2022  Windows  \u2022  View-Only", entry.SubtitleText);
+        Assert.Equal("192.0.2.42:47900  \u2022  Windows  \u2022  View-Only", entry.SubtitleText);
 
         // Corrupt EncryptedPsk returns empty string without throwing
         entry.EncryptedPsk = "GCM3:not-valid-base64!!!";
@@ -100,13 +100,13 @@ public sealed class AppModelsAndServicesTests
             Assert.Null(MachineStore.LastLoadError);
 
             var list = new List<MachineEntry>();
-            var m1 = new MachineEntry { Id = "id-1", Name = "Alpha", Host = "10.0.0.1", Port = 47891, Psk = "psk-1" };
-            var m2 = new MachineEntry { Id = "id-2", Name = "Beta", Host = "10.0.0.2", Port = 47891, Platform = "Windows" };
+            var m1 = new MachineEntry { Id = "id-1", Name = "Alpha", Host = "198.51.100.1", Port = 47891, Psk = "psk-1" };
+            var m2 = new MachineEntry { Id = "id-2", Name = "Beta", Host = "198.51.100.2", Port = 47891, Platform = "Windows" };
             Assert.True(MachineStore.Upsert(list, m1));
             Assert.True(MachineStore.Upsert(list, m2));
 
             // Upsert by matching endpoint updates instead of duplicating, preserving EncryptedPsk if blank
-            var m1Updated = new MachineEntry { Id = "id-new", Name = "Alpha Renamed", Host = " 10.0.0.1 ", Port = 47891, Notes = "Updated" };
+            var m1Updated = new MachineEntry { Id = "id-new", Name = "Alpha Renamed", Host = " 198.51.100.1 ", Port = 47891, Notes = "Updated" };
             Assert.False(MachineStore.Upsert(list, m1Updated));
             Assert.Equal(2, list.Count);
             Assert.Equal("Alpha Renamed", list[0].Name);
@@ -124,9 +124,9 @@ public sealed class AppModelsAndServicesTests
             var dupes = new MachineEntry[]
             {
                 null!,
-                new MachineEntry { Id = "dup-1", Name = "First", Host = "10.0.0.5", Port = 47891 },
-                new MachineEntry { Id = "dup-1", Name = "DupId", Host = "10.0.0.6", Port = 47891 },
-                new MachineEntry { Id = "dup-2", Name = "WithPsk", Host = "10.0.0.5", Port = 47891, Psk = "secret-5" }
+                new MachineEntry { Id = "dup-1", Name = "First", Host = "198.51.100.5", Port = 47891 },
+                new MachineEntry { Id = "dup-1", Name = "DupId", Host = "198.51.100.6", Port = 47891 },
+                new MachineEntry { Id = "dup-2", Name = "WithPsk", Host = "198.51.100.5", Port = 47891, Psk = "secret-5" }
             };
             var deduped = MachineStore.Deduplicate(dupes);
             Assert.Single(deduped);

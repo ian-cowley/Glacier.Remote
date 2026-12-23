@@ -705,7 +705,7 @@ public sealed class SecurityAndHardeningTests
             var entry = new MachineEntry
             {
                 Name = "Lab Linux",
-                Host = "192.168.1.55",
+                Host = "192.0.2.55",
                 Port = 47891,
                 Platform = "Linux",
                 Psk = "super-secret-lan-key"
