@@ -22,7 +22,7 @@
       <Grid ColumnDefinitions="*,10,110">
         <StackPanel Spacing="4">
           <TextBlock Text="Host / LAN IP Address" FontSize="12" Foreground="#9CA3AF" />
-          <TextBox x:Name="HostBox" Watermark="e.g. 192.168.1.100"
+          <TextBox x:Name="HostBox" Watermark="e.g. 192.0.2.100"
                    AutomationProperties.Name="Host or LAN IP Address"
                    AutomationProperties.AutomationId="MachineDialog.HostBox" />
         </StackPanel>

@@ -162,7 +162,7 @@
           <!-- Search & Quick Connect Bar -->
           <Grid ColumnDefinitions="*,10,Auto">
             <TextBox x:Name="SearchOrQuickConnectBox"
-                     Watermark="Filter saved machines, or enter any LAN IP (e.g. 192.168.1.200) and press Enter to Quick Connect..."
+                     Watermark="Filter saved machines, or enter any LAN IP (e.g. 192.0.2.200) and press Enter to Quick Connect..."
                      ToolTip.Tip="Filter saved machines or enter host[:port] to Quick Connect (Ctrl+F)"
                      AutomationProperties.Name="Filter saved machines or Quick Connect"
                      AutomationProperties.AutomationId="MainWindow.SearchOrQuickConnectBox"

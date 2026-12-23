@@ -166,12 +166,12 @@ public sealed class UiChromeAndMojibakeAuditTests
         try
         {
             Glacier.Remote.App.Services.MachineStore.Save([
-                new MachineEntry { Name = "Audit Machine", Host = "192.168.1.90", Port = 47891, Platform = "Linux", Notes = "Clean note" }
+                new MachineEntry { Name = "Audit Machine", Host = "192.0.2.90", Port = 47891, Platform = "Linux", Notes = "Clean note" }
             ]);
             var main = new MainWindow();
             main.Show();
             main.HandleDiscoveredHost(new Glacier.Remote.Protocol.Discovery.DiscoveredHost(
-                System.Net.IPAddress.Parse("192.168.1.91"), 47891, 47892, 1920, 1080, Glacier.Remote.Protocol.Wire.HostPlatform.Windows, "DISCOVERED-PC"));
+                System.Net.IPAddress.Parse("192.0.2.91"), 47891, 47892, 1920, 1080, Glacier.Remote.Protocol.Wire.HostPlatform.Windows, "DISCOVERED-PC"));
             main.UpdateLayout();
             Dispatcher.UIThread.RunJobs();
             try

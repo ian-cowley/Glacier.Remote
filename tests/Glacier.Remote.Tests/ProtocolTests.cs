@@ -239,8 +239,8 @@ public sealed class ProtocolTests
         Span<byte> buf = stackalloc byte[128];
         int len = DiscoveryCodec.WriteBeacon(buf, 47891, 47892, 2560, 1440, HostPlatform.Windows, "GLACIER-WORKSTATION");
 
-        Assert.True(DiscoveryCodec.TryReadBeacon(buf.Slice(0, len), IPAddress.Parse("192.168.1.50"), out var host));
-        Assert.Equal(IPAddress.Parse("192.168.1.50"), host.Address);
+        Assert.True(DiscoveryCodec.TryReadBeacon(buf.Slice(0, len), IPAddress.Parse("192.0.2.50"), out var host));
+        Assert.Equal(IPAddress.Parse("192.0.2.50"), host.Address);
         Assert.Equal(47891, host.ControlPort);
         Assert.Equal(47892, host.VideoPort);
         Assert.Equal(2560, host.Width);

@@ -72,8 +72,8 @@ public sealed class UiHeadlessTests
         try
         {
             MachineStore.Save([
-                new MachineEntry { Id = "m1", Name = "Fedora Workstation", Host = "192.168.1.50", Port = 47891, Platform = "Linux", Notes = "Primary GPU" },
-                new MachineEntry { Id = "m2", Name = "Windows Studio", Host = "192.168.1.60", Port = 47891, Platform = "Windows", ViewOnly = true }
+                new MachineEntry { Id = "m1", Name = "Fedora Workstation", Host = "192.0.2.50", Port = 47891, Platform = "Linux", Notes = "Primary GPU" },
+                new MachineEntry { Id = "m2", Name = "Windows Studio", Host = "192.0.2.60", Port = 47891, Platform = "Windows", ViewOnly = true }
             ]);
 
             var window = new MainWindow();
@@ -235,7 +235,7 @@ public sealed class UiHeadlessTests
                 Assert.Equal("(0)", window.DiscoveryCountText.Text);
                 Assert.True(window.EmptyDiscoveredHint.IsVisible);
 
-                var host = new DiscoveredHost(IPAddress.Parse("192.168.1.77"), 47891, 47892, 2560, 1440, HostPlatform.Linux, "DEV-LINUX");
+                var host = new DiscoveredHost(IPAddress.Parse("192.0.2.77"), 47891, 47892, 2560, 1440, HostPlatform.Linux, "DEV-LINUX");
                 window.HandleDiscoveredHost(host);
                 Dispatcher.UIThread.RunJobs();
 
@@ -317,14 +317,14 @@ public sealed class UiHeadlessTests
             Assert.True(addDialog.ValidationErrorText.IsVisible);
 
             // Host with whitespace -> fails validation
-            addDialog.HostBox.Text = "192.168.1.10 bad";
+            addDialog.HostBox.Text = "192.0.2.10 bad";
             addDialog.SaveBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.False(addClosed);
             Assert.Contains("whitespace", addDialog.ValidationErrorText.Text!, StringComparison.OrdinalIgnoreCase);
 
             // Invalid TCP port -> fails validation
-            addDialog.HostBox.Text = "192.168.1.88";
+            addDialog.HostBox.Text = "192.0.2.88";
             addDialog.PortBox.Text = "70000";
             addDialog.SaveBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
@@ -344,7 +344,7 @@ public sealed class UiHeadlessTests
             var addDialogWithEntry = new MachineDialog(captured, isEdit: false);
             addDialogWithEntry.Show();
             addDialogWithEntry.NameBox.Text = "Render Node";
-            addDialogWithEntry.HostBox.Text = "192.168.1.88";
+            addDialogWithEntry.HostBox.Text = "192.0.2.88";
             addDialogWithEntry.PortBox.Text = "47895";
             addDialogWithEntry.PlatformBox.SelectedIndex = 1;
             addDialogWithEntry.ViewOnlyCheck.IsChecked = true;
@@ -355,7 +355,7 @@ public sealed class UiHeadlessTests
             addResult = captured;
 
             Assert.Equal("Render Node", addResult.Name);
-            Assert.Equal("192.168.1.88", addResult.Host);
+            Assert.Equal("192.0.2.88", addResult.Host);
             Assert.Equal(47895, addResult.Port);
             Assert.Equal("Windows", addResult.Platform);
             Assert.True(addResult.ViewOnly);
@@ -372,7 +372,7 @@ public sealed class UiHeadlessTests
         var existing = new MachineEntry
         {
             Name = "Original Name",
-            Host = "10.1.2.3",
+            Host = "203.0.113.3",
             Port = 47891,
             Platform = "Windows",
             ViewOnly = false,
@@ -392,7 +392,7 @@ public sealed class UiHeadlessTests
 
         // Mutate inputs then press Escape -> closes without modifying existing
         editDialog.NameBox.Text = "Changed Name";
-        editDialog.HostBox.Text = "10.9.9.9";
+        editDialog.HostBox.Text = "203.0.113.9";
         editDialog.RaiseEvent(new KeyEventArgs
         {
             RoutedEvent = InputElement.KeyDownEvent,
@@ -403,7 +403,7 @@ public sealed class UiHeadlessTests
 
         Assert.True(editClosed);
         Assert.Equal("Original Name", existing.Name);
-        Assert.Equal("10.1.2.3", existing.Host);
+        Assert.Equal("203.0.113.3", existing.Host);
     }
 
     [AvaloniaFact]
@@ -424,7 +424,7 @@ public sealed class UiHeadlessTests
 
                 var addDlg = Assert.Single(window.OwnedWindows.OfType<MachineDialog>());
                 addDlg.NameBox.Text = "Headless Added";
-                addDlg.HostBox.Text = "192.168.1.120";
+                addDlg.HostBox.Text = "192.0.2.120";
                 addDlg.PortBox.Text = "47891";
                 addDlg.PlatformBox.SelectedIndex = 0; // Linux
                 addDlg.NotesBox.Text = "Added in UI";
