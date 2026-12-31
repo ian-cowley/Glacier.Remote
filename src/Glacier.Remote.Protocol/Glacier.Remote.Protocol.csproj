@@ -5,6 +5,8 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Description>Zero-allocation LAN remote desktop wire protocol, UDP slice reassembler, discovery beacon, and SIMD XOR+LZ4 codec.</Description>
   </PropertyGroup>
