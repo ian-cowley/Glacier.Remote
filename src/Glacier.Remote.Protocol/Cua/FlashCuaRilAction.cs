@@ -53,4 +53,9 @@ public sealed record FlashCuaRunSummary(
     int ParseFailures,
     int FramesSkipped,
     string? TerminationReason,
-    IReadOnlyList<FlashCuaStepResult> Steps);
+    IReadOnlyList<FlashCuaStepResult> Steps,
+    int DirtyTilesTotal = 0,
+    int TotalTilesTotal = 0,
+    double AverageDiffMs = 0.0,
+    bool AbortedByTakeover = false,
+    int PolicyBlocks = 0);
