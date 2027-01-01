@@ -141,6 +141,22 @@ public sealed record DeskStatusDto(
     [property: JsonPropertyName("actionsExecuted")] int ActionsExecuted,
     [property: JsonPropertyName("actionsBlocked")] int ActionsBlocked);
 
+public sealed record DeskLiveCaptureDto(
+    [property: JsonPropertyName("ok")] bool Ok,
+    [property: JsonPropertyName("backend")] string Backend,
+    [property: JsonPropertyName("width")] int Width,
+    [property: JsonPropertyName("height")] int Height,
+    [property: JsonPropertyName("changed")] bool Changed,
+    [property: JsonPropertyName("dirtyTiles")] int DirtyTiles,
+    [property: JsonPropertyName("totalTiles")] int TotalTiles,
+    [property: JsonPropertyName("skipRatio")] double SkipRatio,
+    [property: JsonPropertyName("captureMs")] double CaptureMs,
+    [property: JsonPropertyName("diffMs")] double DiffMs,
+    [property: JsonPropertyName("regionHashHex")] string RegionHashHex,
+    [property: JsonPropertyName("unionBounds")] DeskDirtyRectDto? UnionBounds,
+    [property: JsonPropertyName("liveInputDryRun")] bool LiveInputDryRun,
+    [property: JsonPropertyName("error")] string? Error = null);
+
 public sealed record DeskVoiceActionDto(
     [property: JsonPropertyName("armed")] bool Armed,
     [property: JsonPropertyName("message")] string Message,
@@ -156,6 +172,7 @@ public sealed record DeskPingResult();
 [JsonSerializable(typeof(McpToolCallResult))]
 [JsonSerializable(typeof(DeskPingResult))]
 [JsonSerializable(typeof(DeskCaptureDiffDto))]
+[JsonSerializable(typeof(DeskLiveCaptureDto))]
 [JsonSerializable(typeof(DeskPlanValidationDto))]
 [JsonSerializable(typeof(DeskExecuteRilDto))]
 [JsonSerializable(typeof(DeskUndoDto))]

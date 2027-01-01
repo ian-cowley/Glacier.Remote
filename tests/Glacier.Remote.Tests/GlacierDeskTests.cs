@@ -275,6 +275,66 @@ public sealed class GlacierDeskTests
         Assert.Contains("\"id\":99", output.ToString(), StringComparison.Ordinal);
     }
 
+    private sealed class StubLiveInputDriver : IDeskLiveInputDriver
+    {
+        public string BackendName => "StubLiveInput";
+        public bool DryRun => true;
+        public bool AllowLiveOsInjection => false;
+        public (float X, float Y) Cursor { get; set; } = (50f, 50f);
+        public (float X, float Y) GetCursorPosition() => Cursor;
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public async Task DeskMcpServer_LiveCaptureToolAndLiveCursorTakeoverHook_WorkEndToEnd()
+    {
+        var capture = new MutableCapture(256, 128);
+        capture.MutatePixel(10, 10, 123);
+        var injector = new RecordingInjector();
+        var clock = new ManualTimeProvider(new DateTimeOffset(2027, 1, 1, 7, 30, 0, TimeSpan.Zero));
+        var takeover = new MouseTakeoverGuard(takeoverDeltaThresholdPx: 10f, injectionGraceWindow: TimeSpan.FromMilliseconds(50), timeProvider: clock);
+        var orchestrator = new DeskAgentOrchestrator(capture, injector, takeoverGuard: takeover);
+        var liveCap = new ScreenCaptureLiveAdapter(capture, "TestDxgi");
+        var liveInput = new StubLiveInputDriver();
+        var server = new DeskMcpServer(orchestrator, liveCap, liveInput);
+
+        // tools/list includes desk_live_capture (8 tools total)
+        string? listResp = await server.HandleMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}""");
+        Assert.Contains("desk_live_capture", listResp, StringComparison.Ordinal);
+
+        // First live capture establishes baseline
+        string? cap1 = await server.HandleMessageAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desk_live_capture","arguments":{}}}""");
+        Assert.Contains("\"isError\":false", cap1, StringComparison.Ordinal);
+        Assert.Contains("TestDxgi", cap1, StringComparison.Ordinal);
+        Assert.Contains("regionHashHex", cap1, StringComparison.Ordinal);
+        Assert.Contains("liveInputDryRun", cap1, StringComparison.Ordinal);
+
+        // Second live capture with 1 mutated pixel reports exact dirty tile + non-zero skip ratio
+        capture.MutatePixel(140, 80, 250);
+        string? cap2 = await server.HandleMessageAsync("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desk_live_capture","arguments":{}}}""");
+        using (var rpcDoc = JsonDocument.Parse(cap2!))
+        {
+            string innerText = rpcDoc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
+            using var innerDoc = JsonDocument.Parse(innerText);
+            Assert.Equal(1, innerDoc.RootElement.GetProperty("dirtyTiles").GetInt32());
+            Assert.True(innerDoc.RootElement.GetProperty("changed").GetBoolean());
+            Assert.True(innerDoc.RootElement.GetProperty("skipRatio").GetDouble() > 0.0);
+            Assert.True(innerDoc.RootElement.GetProperty("liveInputDryRun").GetBoolean());
+            Assert.Equal(16, innerDoc.RootElement.GetProperty("regionHashHex").GetString()!.Length);
+        }
+
+        // Live cursor position feeds MouseTakeoverGuard before desk_execute_ril
+        string? okExec = await server.HandleMessageAsync("""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"desk_execute_ril","arguments":{"ril":"«wait!1»"}}}""");
+        Assert.Contains("\"isError\":false", okExec, StringComparison.Ordinal);
+
+        // External user mouse jump trips kill-switch before next execution
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+        liveInput.Cursor = (500f, 500f);
+        string? blockedExec = await server.HandleMessageAsync("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"desk_execute_ril","arguments":{"ril":"«click!100,100»"}}}""");
+        Assert.Contains("\"isError\":true", blockedExec, StringComparison.Ordinal);
+        Assert.Contains("abortedByTakeover", blockedExec, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task DirtyTileAndLookaheadLoop_1080p_CompletesUnder10MsHeadless()
     {

@@ -21,12 +21,24 @@ public sealed class DeskMcpServer
     public const string ServerVersion = "1.0.0";
 
     private readonly DeskAgentOrchestrator _orchestrator;
+    private readonly IDeskLiveCapturer? _liveCapturer;
+    private readonly IDeskLiveInputDriver? _liveInputDriver;
+    private readonly Lock _liveGate = new();
+    private readonly List<DeskDirtyRect> _liveDirtyRects = new(64);
+    private byte[]? _livePrevFrame;
+    private byte[]? _liveCurrFrame;
+    private bool _liveHasBaseline;
     private readonly McpToolsListResult _toolsList;
 
-    public DeskMcpServer(DeskAgentOrchestrator orchestrator)
+    public DeskMcpServer(
+        DeskAgentOrchestrator orchestrator,
+        IDeskLiveCapturer? liveCapturer = null,
+        IDeskLiveInputDriver? liveInputDriver = null)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
         _orchestrator = orchestrator;
+        _liveCapturer = liveCapturer;
+        _liveInputDriver = liveInputDriver;
         _toolsList = BuildToolsList();
     }
 
@@ -117,6 +129,7 @@ public sealed class DeskMcpServer
         return toolName switch
         {
             "desk_capture_diff" => HandleCaptureDiff(),
+            "desk_live_capture" => HandleLiveCapture(),
             "desk_plan_step" => HandlePlanStep(args),
             "desk_execute_ril" => await HandleExecuteRilAsync(args, ct).ConfigureAwait(false),
             "desk_undo" => await HandleUndoAsync(args, ct).ConfigureAwait(false),
@@ -125,6 +138,106 @@ public sealed class DeskMcpServer
             "desk_disarm" => HandleDisarm(args),
             _ => ErrorResult($"Unknown MCP tool '{toolName}'.")
         };
+    }
+
+    private McpToolCallResult HandleLiveCapture()
+    {
+        bool dryRun = _liveInputDriver?.DryRun ?? true;
+        if (_liveCapturer is null)
+        {
+            DeskScreenDiffResult fallbackDiff = _orchestrator.CaptureAndDiff(out CaptureStatus st);
+            var fbUnion = fallbackDiff.UnionBounds;
+            var fbDto = new DeskLiveCaptureDto(
+                Ok: st is CaptureStatus.FrameCaptured or CaptureStatus.AccessLostReinitialized or CaptureStatus.NoChange,
+                Backend: $"Orchestrator:{st}",
+                Width: fallbackDiff.Width,
+                Height: fallbackDiff.Height,
+                Changed: fallbackDiff.HasChanged,
+                DirtyTiles: fallbackDiff.DirtyTiles,
+                TotalTiles: fallbackDiff.TotalTiles,
+                SkipRatio: fallbackDiff.SkipRatio,
+                CaptureMs: 0.0,
+                DiffMs: fallbackDiff.ElapsedMs,
+                RegionHashHex: "0000000000000000",
+                UnionBounds: fbUnion.HasValue ? new DeskDirtyRectDto(fbUnion.Value.X, fbUnion.Value.Y, fbUnion.Value.Width, fbUnion.Value.Height) : null,
+                LiveInputDryRun: dryRun);
+            return JsonResult(fbDto, DeskMcpJsonContext.Default.DeskLiveCaptureDto, isError: !fbDto.Ok);
+        }
+
+        lock (_liveGate)
+        {
+            int initW = Math.Max(1, _liveCapturer.Width);
+            int initH = Math.Max(1, _liveCapturer.Height);
+            int needed = checked(initW * initH * 4);
+            if (_liveCurrFrame is null || _liveCurrFrame.Length < needed)
+            {
+                _liveCurrFrame = new byte[needed];
+                _livePrevFrame = new byte[needed];
+                _liveHasBaseline = false;
+            }
+
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            bool captured = _liveCapturer.CaptureBgra32(_liveCurrFrame, out int w, out int h);
+            double captureMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            if (!captured || w <= 0 || h <= 0)
+            {
+                var errDto = new DeskLiveCaptureDto(
+                    false, _liveCapturer.BackendName, w, h, false, 0, 0, 1.0, captureMs, 0.0,
+                    "0000000000000000", null, dryRun, "Live capture failed or returned empty frame.");
+                return JsonResult(errDto, DeskMcpJsonContext.Default.DeskLiveCaptureDto, isError: true);
+            }
+
+            int byteLen = checked(w * h * 4);
+            if (_livePrevFrame is null || _livePrevFrame.Length < byteLen)
+            {
+                _livePrevFrame = new byte[byteLen];
+                _liveHasBaseline = false;
+            }
+
+            DeskScreenDiffResult diff;
+            if (!_liveHasBaseline)
+            {
+                int tilesX = (w + _orchestrator.Options.TileSize - 1) / _orchestrator.Options.TileSize;
+                int tilesY = (h + _orchestrator.Options.TileSize - 1) / _orchestrator.Options.TileSize;
+                _liveDirtyRects.Clear();
+                _liveDirtyRects.Add(new DeskDirtyRect(0, 0, w, h));
+                diff = new DeskScreenDiffResult(w, h, _orchestrator.Options.TileSize, tilesX * tilesY, tilesX * tilesY, _liveDirtyRects, 0.0);
+                _liveHasBaseline = true;
+            }
+            else
+            {
+                diff = DeskScreenDiffDetector.CompareBgra32(
+                    _livePrevFrame.AsSpan(0, byteLen),
+                    _liveCurrFrame.AsSpan(0, byteLen),
+                    w,
+                    h,
+                    _liveDirtyRects,
+                    _orchestrator.Options.TileSize,
+                    mergeHorizontalRuns: true,
+                    channelTolerance: _orchestrator.Options.ChannelTolerance);
+            }
+
+            DeskDirtyRect hashRegion = diff.UnionBounds ?? new DeskDirtyRect(0, 0, w, h);
+            ulong hash = DeskScreenDiffDetector.ComputeRegionHashBgra32(_liveCurrFrame.AsSpan(0, byteLen), w, h, hashRegion);
+            (_livePrevFrame, _liveCurrFrame) = (_liveCurrFrame, _livePrevFrame);
+
+            DeskDirtyRect? union = diff.UnionBounds;
+            var dto = new DeskLiveCaptureDto(
+                true,
+                _liveCapturer.BackendName,
+                w,
+                h,
+                diff.HasChanged,
+                diff.DirtyTiles,
+                diff.TotalTiles,
+                diff.SkipRatio,
+                captureMs,
+                diff.ElapsedMs,
+                hash.ToString("X16"),
+                union.HasValue ? new DeskDirtyRectDto(union.Value.X, union.Value.Y, union.Value.Width, union.Value.Height) : null,
+                dryRun);
+            return JsonResult(dto, DeskMcpJsonContext.Default.DeskLiveCaptureDto, isError: false);
+        }
     }
 
     private McpToolCallResult HandleCaptureDiff()
@@ -184,6 +297,19 @@ public sealed class DeskMcpServer
 
     private async Task<McpToolCallResult> HandleExecuteRilAsync(JsonElement args, CancellationToken ct)
     {
+        if (_liveInputDriver is not null)
+        {
+            var (cx, cy) = _liveInputDriver.GetCursorPosition();
+            if (!_orchestrator.TakeoverGuard.ObservePointerPosition(cx, cy, isInjected: false))
+            {
+                var trippedDto = new DeskExecuteRilDto(
+                    false, false, false, true, false,
+                    _orchestrator.TakeoverGuard.TripReason ?? "Physical mouse takeover detected from live OS cursor.",
+                    0, 0, 0, 0.0);
+                return JsonResult(trippedDto, DeskMcpJsonContext.Default.DeskExecuteRilDto, isError: true);
+            }
+        }
+
         if (!TryExtractSteps(args, out List<DeskPlanStep> steps, out string? error))
             return ErrorResult(error ?? "Missing 'ril' or 'steps' argument.");
 
@@ -397,6 +523,11 @@ public sealed class DeskMcpServer
         new McpToolDescriptor(
             "desk_capture_diff",
             "Capture the current screen frame and compute SIMD dirty-tile diffs against the previous frame.",
+            new McpToolSchema("object", new Dictionary<string, McpSchemaProperty>())),
+
+        new McpToolDescriptor(
+            "desk_live_capture",
+            "Read-only live OS screen capture + dirty-tile diff telemetry and FNV-1a region digest (zero raw pixels).",
             new McpToolSchema("object", new Dictionary<string, McpSchemaProperty>())),
 
         new McpToolDescriptor(
