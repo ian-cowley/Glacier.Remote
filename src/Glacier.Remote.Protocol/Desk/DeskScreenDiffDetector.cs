@@ -284,4 +284,51 @@ public static class DeskScreenDiffDetector
         }
         return false;
     }
+
+    /// <summary>
+    /// Fast deterministic 64-bit FNV-1a digest over a BGRA32 region (matching <c>Glacier.Vision</c>).
+    /// </summary>
+    public static ulong ComputeRegionHashBgra32(
+        ReadOnlySpan<byte> frame,
+        int width,
+        int height,
+        DeskDirtyRect rect,
+        int strideBytes = 0)
+    {
+        if (width <= 0) throw new ArgumentOutOfRangeException(nameof(width));
+        if (height <= 0) throw new ArgumentOutOfRangeException(nameof(height));
+        int minStride = checked(width * 4);
+        int stride = strideBytes == 0 ? minStride : strideBytes;
+        if (stride < minStride)
+            throw new ArgumentOutOfRangeException(nameof(strideBytes), "Stride must be at least width * 4 bytes.");
+
+        int x0 = Math.Clamp(rect.X, 0, width);
+        int y0 = Math.Clamp(rect.Y, 0, height);
+        int x1 = Math.Clamp(rect.Right, 0, width);
+        int y1 = Math.Clamp(rect.Bottom, 0, height);
+        int rowBytes = Math.Max(0, (x1 - x0) * 4);
+        int xOffset = x0 * 4;
+
+        const ulong fnvOffsetBasis = 14695981039346656037UL;
+        const ulong fnvPrime = 1099511628211UL;
+        ulong hash = fnvOffsetBasis;
+
+        for (int y = y0; y < y1; y++)
+        {
+            ReadOnlySpan<byte> row = frame.Slice(y * stride + xOffset, rowBytes);
+            int i = 0;
+            while (i + 8 <= row.Length)
+            {
+                hash ^= BitConverter.ToUInt64(row.Slice(i, 8));
+                hash *= fnvPrime;
+                i += 8;
+            }
+            for (; i < row.Length; i++)
+            {
+                hash ^= row[i];
+                hash *= fnvPrime;
+            }
+        }
+        return hash;
+    }
 }
