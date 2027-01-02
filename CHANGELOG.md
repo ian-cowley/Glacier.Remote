@@ -2,6 +2,18 @@
 
 All notable changes to `Glacier.Remote` are documented here.
 
+## 2027-01-01 (`PR #35`)
+
+- Added `desk_live_capture` MCP tool and live cursor `MouseTakeoverGuard` hook for `Glacier.Desk`.
+
+## 2026-12-31 (`PR #33`)
+
+- Added `Glacier.Desk` orchestrator, dirty-tile loop, and Native AOT 7-tool MCP server.
+
+## 2026-12-30 (`PR #31`)
+
+- Added FlashCUA RIL parser, executor, and loop controller.
+
 ## Protocol v3 (2026-12-04)
 
 Upgraded authentication, key derivation, and at-rest secret storage to Protocol v3 (`c746a34`, `a864d32`).
